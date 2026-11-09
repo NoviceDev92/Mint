@@ -86,8 +86,10 @@ public class AuthService {
     }
 
     /**
-     * Rotates tokens using a valid refresh token.
-     * Generates a new access token and a replacement refresh token, invalidating the old one.
+     * Rotates tokens using an existing valid refresh token.
+     * Implements Automatic Token Reuse Detection (RFC 6819 / OAuth 2.0 BCP §4.14.2):
+     * If an already-used or revoked refresh token is presented, the entire token family
+     * is revoked immediately to neutralize potential token theft.
      */
     @Transactional
     public AuthResponse refreshToken(RefreshTokenRequest request) {
@@ -95,25 +97,44 @@ public class AuthService {
         RefreshToken storedToken = refreshTokenRepository.findByToken(request.getRefreshToken())
                 .orElseThrow(() -> new InvalidTokenException("Invalid refresh token"));
 
-        // 2. Check if the token has expired
+        // 2. AUTOMATIC REUSE DETECTION (RFC 6819):
+        // If an already-used or revoked token is presented, token compromise has occurred!
+        // Either an attacker or legitimate user is attempting to reuse an already-rotated token.
+        // Immediately revoke the ENTIRE token family so the attacker cannot continue refreshing.
+        if (storedToken.isUsed() || storedToken.isRevoked()) {
+            refreshTokenRepository.revokeFamily(storedToken.getFamilyId());
+            throw new InvalidTokenException("Security alert: Refresh token reuse detected. All sessions in this family have been revoked.");
+        }
+
+        // 3. Expiration Check
         if (storedToken.isExpired()) {
-            refreshTokenRepository.delete(storedToken);
+            storedToken.setRevoked(true);
+            refreshTokenRepository.save(storedToken);
             throw new InvalidTokenException("Refresh token has expired. Please log in again");
         }
 
         User user = storedToken.getUser();
 
-        // 3. Delete the old refresh token (Token Rotation prevents replay attacks)
-        refreshTokenRepository.delete(storedToken);
+        // 4. Invalidate the current token by marking it as used
+        // DO NOT delete it! Retaining it allows the system to detect subsequent reuse attempts.
+        storedToken.setUsed(true);
+        refreshTokenRepository.save(storedToken);
 
-        // 4. Issue a new access token and a brand new refresh token
-        return generateAuthResponse(user);
+        // 5. Issue a new access token and a replacement refresh token in the SAME family
+        return generateAuthResponse(user, storedToken.getFamilyId());
     }
 
     /**
-     * Helper method to generate access token + new refresh token pair for a user.
+     * Helper method to generate access token + new refresh token pair for a user with a new token family.
      */
     private AuthResponse generateAuthResponse(User user) {
+        return generateAuthResponse(user, UUID.randomUUID());
+    }
+
+    /**
+     * Helper method to generate access token + new refresh token pair within an existing token family.
+     */
+    private AuthResponse generateAuthResponse(User user, UUID familyId) {
         // Create short-lived access token (JWT)
         String accessToken = jwtTokenProvider.generateAccessToken(
                 user.getId(),
@@ -129,7 +150,8 @@ public class AuthService {
                 UUID.randomUUID(),
                 refreshTokenString,
                 user,
-                expiresAt
+                expiresAt,
+                familyId
         );
         refreshTokenRepository.save(refreshToken);
 

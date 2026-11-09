@@ -40,7 +40,7 @@ public class AuthController {
 
     @PostMapping("/register") //maps incoming POST to /register (base URL + method annotation = /api/v1/auth/register)
 
-    // @Valid checks login request for validation rules and immediately returns 400 Bad Request if issues
+    // @Valid checks login/register request for validation rules and immediately returns 400 Bad Request if issues
     // @RequestBody intercepts JSON and maps to Java object
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
         AuthResponse response = authService.register(request);
@@ -72,7 +72,8 @@ public class AuthController {
      * Returns the currently logged in user's profile.
      * GET /api/v1/auth/me
      */
-    @GetMapping("/me")
+    @GetMapping("/me") //similar to @PostMapping for GET HTTP request
+    // @AuthenticationPrincipal extracts only principal and retrieves identity(email), does not actually verify JWT (that is done by SecurityConfig)
     public ResponseEntity<UserResponse> getCurrentUser(@AuthenticationPrincipal String email) {
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
