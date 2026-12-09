@@ -19,8 +19,10 @@
 * **Double-Entry Bookkeeping:** Every monetary transfer generates exactly two paired, immutable ledger entries: one `DEBIT` and one `CREDIT`. Across the entire ledger, the net sum of all entries is always zero ($\sum \Delta = 0$).
 * **Exact Financial Precision:** Uses PostgreSQL `NUMERIC(19,4)` and Java `BigDecimal` throughout the domain to prevent floating-point rounding errors inherent to standard IEEE 754 representations.
 * **Deterministic Concurrency & Deadlock Prevention:** Prevents balance corruption from concurrent transfers using PostgreSQL pessimistic row-level write locks (`SELECT ... FOR UPDATE`). Deadlocks from simultaneous cross-transfers ($A \to B$ and $B \to A$) are mathematically prevented by enforcing strict lexical sorting on account UUIDs prior to lock acquisition.
-* **Guaranteed Idempotency:** Endpoints accept an `Idempotency-Key` HTTP header backed by a database-level unique constraint. Retried requests due to dropped connections or timeouts return the cached transaction response without double-debiting.
-* **Stateless Security:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use, database-backed refresh token rotation.
+* **Guaranteed Idempotency:** Endpoints accept an `Idempotency-Key` HTTP header backed by a two-tier mechanism: Redis distributed mutex (`SETNX`) to reject in-flight duplicates with `409 Conflict`, plus RAM result caching for <1ms retries, backed by PostgreSQL unique constraints.
+* **Distributed Rate Limiting:** Enforces sliding-window rate limits via atomic Redis Lua scripts on auth (`POST /login`: 5 req/min) and money movement (`POST /transfers`: 10 req/min), returning standard `429 Too Many Requests` with RFC rate-limit headers.
+* **Read-Through Caching:** Offloads balance lookups (`GET /accounts/{id}`) to Redis with automatic cache invalidation upon transfer completion.
+* **Stateless Security with Instant Revocation:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use refresh token rotation (RFC 6819) and Redis-backed instant logout token blacklisting.
 
 ---
 
@@ -79,6 +81,7 @@ Database evolution is version-controlled through Flyway migrations in `src/main/
 | `POST` | `/api/v1/auth/register` | Register new user account with BCrypt password hashing | No |
 | `POST` | `/api/v1/auth/login` | Authenticate credentials and receive Access + Refresh tokens | No |
 | `POST` | `/api/v1/auth/refresh` | Rotate expired Access Token using valid Refresh Token | No |
+| `POST` | `/api/v1/auth/logout` | Revoke current Access Token immediately via Redis blacklist | Bearer JWT |
 | `GET` | `/api/v1/auth/me` | Fetch currently authenticated user profile | Bearer JWT |
 
 ### Accounts & Wallets

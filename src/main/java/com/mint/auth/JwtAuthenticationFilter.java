@@ -27,9 +27,11 @@ import java.util.List;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider jwtTokenProvider;
+    private final TokenBlacklistService tokenBlacklistService;
 
-    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider) {
+    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider, TokenBlacklistService tokenBlacklistService) {
         this.jwtTokenProvider = jwtTokenProvider;
+        this.tokenBlacklistService = tokenBlacklistService;
     }
 
     // JWT contains "Bearer ****" -> encoded string, we can take substring to extract
@@ -43,8 +45,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         // 1. Extract Bearer token from the Authorization header
         String token = extractTokenFromRequest(request);
 
-        // 2. Validate token and set authentication if valid
+        // 2. Validate token and set authentication if valid and not blacklisted
         if (StringUtils.hasText(token) && jwtTokenProvider.validateToken(token)) {
+            if (tokenBlacklistService.isBlacklisted(token)) {
+                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Token has been revoked");
+                return;
+            }
+
             Claims claims = jwtTokenProvider.parseClaims(token);
             String email = claims.getSubject();
             String role = claims.get("role", String.class);

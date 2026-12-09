@@ -15,7 +15,7 @@ import java.util.UUID;
 @Table(name = "transfers")
 public class Transfer {
 
-    @Id
+    @Id // primary key
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
@@ -62,7 +62,8 @@ public class Transfer {
         this.createdAt = Instant.now();
     }
 
-    @PrePersist
+    // initialise fields if not already set, before being added to the database
+    @PrePersist 
     protected void onCreate() {
         if (this.id == null) {
             this.id = UUID.randomUUID();

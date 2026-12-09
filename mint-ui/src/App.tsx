@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import type {
   AccountResponse,
   ApiErrorResponse,
@@ -10,39 +10,57 @@ import type {
   TransferResponse,
 } from './types';
 import { getStoredSession, mintApi, onHttpTrace, setStoredSession } from './api';
+import { MintMonogramLogo } from './components/MintMonogramLogo';
+import { LogoConceptsModal } from './components/LogoConceptsModal';
 
-const CURRENCIES: Currency[] = ['INR', 'USD', 'EUR', 'GBP'];
+const CURRENCIES: Currency[] = ['USD', 'INR', 'EUR', 'GBP'];
 
-function formatCurrency(amount: number, currency: string): string {
+function formatCurrency(amount: number, currency: string = 'USD'): string {
   try {
     return new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : 'en-US', {
       style: 'currency',
       currency,
       minimumFractionDigits: 2,
-      maximumFractionDigits: 4,
+      maximumFractionDigits: 2,
     }).format(amount);
   } catch {
     return `${currency} ${Number(amount).toFixed(2)}`;
   }
 }
 
+function splitAmount(amount: number): { whole: string; cents: string } {
+  const formatted = amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const [whole, cents] = formatted.split('.');
+  return { whole, cents: cents || '00' };
+}
+
 export default function App() {
   const [session, setSession] = useState<AuthResponse | null>(() => getStoredSession());
+
+  // Auth form state (when unauthenticated)
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [authError, setAuthError] = useState<ApiErrorResponse | null>(null);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+
+  // Logo concepts modal
+  const [showLogoModal, setShowLogoModal] = useState<boolean>(false);
 
   // Accounts & Ledger State
   const [accounts, setAccounts] = useState<AccountResponse[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [ledgerPage, setLedgerPage] = useState<PageableResponse<LedgerEntryResponse> | null>(null);
   const [pageNumber, setPageNumber] = useState(0);
+  const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
 
-  // Create Wallet Modal State
+  // Create Wallet Modal
   const [showWalletModal, setShowWalletModal] = useState(false);
-  const [newCurrency, setNewCurrency] = useState<Currency>('INR');
+  const [newCurrency, setNewCurrency] = useState<Currency>('USD');
   const [initialDeposit, setInitialDeposit] = useState('1000.00');
 
   // Transfer Console State
@@ -52,12 +70,13 @@ export default function App() {
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
   const [lastTransfer, setLastTransfer] = useState<TransferResponse | null>(null);
   const [transferError, setTransferError] = useState<ApiErrorResponse | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmittingTransfer, setIsSubmittingTransfer] = useState(false);
 
-  // Telemetry & Transfer Lookup Inspector
+  // Telemetry & Inspector
   const [lastTrace, setLastTrace] = useState<HttpTrace | null>(null);
   const [inspectedTransfer, setInspectedTransfer] = useState<TransferResponse | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [tokenRefreshNotice, setTokenRefreshNotice] = useState<string | null>(null);
 
   useEffect(() => {
     onHttpTrace((trace) => setLastTrace(trace));
@@ -65,20 +84,29 @@ export default function App() {
 
   const loadAccounts = useCallback(async () => {
     if (!session) return;
+    setIsLoadingAccounts(true);
     try {
       const list = await mintApi.getMyAccounts();
       setAccounts(list);
-      if (list.length > 0 && !selectedAccountId) {
-        setSelectedAccountId(list[0].id);
-        setSourceId(list[0].id);
+      if (list.length > 0) {
+        setSelectedAccountId((current) => {
+          if (current && list.some((a) => a.id === current)) return current;
+          return list[0].id;
+        });
+        setSourceId((current) => {
+          if (current && list.some((a) => a.id === current)) return current;
+          return list[0].id;
+        });
       }
     } catch (err) {
       const apiErr = err as ApiErrorResponse;
       if (apiErr.status === 401) {
         setSession(null);
       }
+    } finally {
+      setIsLoadingAccounts(false);
     }
-  }, [session, selectedAccountId]);
+  }, [session]);
 
   const loadLedgerEntries = useCallback(async (accId: string, page: number) => {
     if (!accId) return;
@@ -91,12 +119,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadAccounts();
-  }, [loadAccounts]);
+    if (session) {
+      void loadAccounts();
+    }
+  }, [session, loadAccounts]);
 
   useEffect(() => {
     if (selectedAccountId) {
-      loadLedgerEntries(selectedAccountId, pageNumber);
+      void loadLedgerEntries(selectedAccountId, pageNumber);
     }
   }, [selectedAccountId, pageNumber, loadLedgerEntries]);
 
@@ -110,6 +140,7 @@ export default function App() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setIsSubmittingAuth(true);
     try {
       const res =
         authMode === 'login'
@@ -119,6 +150,8 @@ export default function App() {
       setSession(res);
     } catch (err) {
       setAuthError(err as ApiErrorResponse);
+    } finally {
+      setIsSubmittingAuth(false);
     }
   };
 
@@ -128,12 +161,17 @@ export default function App() {
     setAccounts([]);
     setSelectedAccountId('');
     setLedgerPage(null);
+    setLastTransfer(null);
+    setAuthError(null);
   };
 
   const handleManualTokenRefresh = async () => {
     try {
+      setTokenRefreshNotice('Rotating refresh token via POST /api/v1/auth/refresh...');
       const updated = await mintApi.manualRefresh();
       setSession(updated);
+      setTokenRefreshNotice(`Successfully rotated! New token expires in ${updated.expiresIn}s`);
+      setTimeout(() => setTokenRefreshNotice(null), 3000);
     } catch {
       handleLogout();
     }
@@ -153,16 +191,16 @@ export default function App() {
       setSelectedAccountId(created.id);
       if (!sourceId) setSourceId(created.id);
     } catch (err) {
-      alert((err as ApiErrorResponse).message || 'Failed to create account');
+      alert((err as ApiErrorResponse).message || 'Failed to initialize account');
     }
   };
 
   // -------------------- TRANSFER EXECUTION --------------------
   const executeTransferCall = async (keyToUse: string) => {
-    setIsSubmitting(true);
+    setIsSubmittingTransfer(true);
     setTransferError(null);
     const sourceAcc = accounts.find((a) => a.id === sourceId);
-    const currency = sourceAcc?.currency || 'INR';
+    const currency = sourceAcc?.currency || 'USD';
 
     try {
       const res = await mintApi.createTransfer(
@@ -182,7 +220,7 @@ export default function App() {
     } catch (err) {
       setTransferError(err as ApiErrorResponse);
     } finally {
-      setIsSubmitting(false);
+      setIsSubmittingTransfer(false);
     }
   };
 
@@ -195,32 +233,72 @@ export default function App() {
     }
   };
 
-  // -------------------- UNAUTHENTICATED VIEW --------------------
+  // Total balance calculation
+  const totalBalance = useMemo(() => {
+    return accounts.reduce((acc, curr) => acc + (curr.balance || 0), 0);
+  }, [accounts]);
+
+  const { whole: balanceWhole, cents: balanceCents } = splitAmount(totalBalance);
+  const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
+
+  // =========================================================================
+  // VIEW 1: UNAUTHENTICATED USER (LOGIN / REGISTER VIEW)
+  // =========================================================================
   if (!session) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-4 font-sans antialiased">
-        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-sm p-6">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-5">
-            <div>
-              <h1 className="text-sm font-semibold uppercase tracking-wider text-slate-900">
-                Mint // Ledger Engine
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">Spring Boot 3.3 &bull; Double-Entry ACID</p>
+      <div className="min-h-screen bg-[#f7f9f7] text-[#0f172a] font-sohne flex flex-col justify-center items-center p-4 antialiased selection:bg-[#a7f3d0] selection:text-[#064e3b]">
+        {/* Auth Box */}
+        <div className="w-full max-w-md bg-white border border-neutral-200/90 rounded-3xl p-7 sm:p-9 shadow-xl relative overflow-hidden">
+          
+          {/* Top Brand Header with Logo Concept 1 */}
+          <div className="flex items-center justify-between border-b border-neutral-100 pb-5 mb-6">
+            <div className="flex items-center gap-3">
+              <MintMonogramLogo size={42} />
+              <div>
+                <h1 className="text-xl font-bold tracking-tight text-neutral-900 leading-tight">
+                  Mint
+                </h1>
+                <p className="text-xs text-neutral-500 font-medium">
+                  Double-Entry Ledger Engine
+                </p>
+              </div>
             </div>
-            <span className="text-[11px] font-mono bg-slate-100 border border-slate-200 px-2 py-0.5 text-slate-600">
-              v1
+
+            <button
+              type="button"
+              onClick={() => setShowLogoModal(true)}
+              className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1 rounded-full transition-colors cursor-pointer"
+              title="View 6 Logo Concepts for Mint (Concept 1 Selected)"
+            >
+              Logo Concept 1
+            </button>
+          </div>
+
+          {/* Engine Badges */}
+          <div className="flex items-center gap-2 mb-5">
+            <span className="text-[11px] font-mono bg-neutral-100 border border-neutral-200 text-neutral-700 px-2 py-0.5 rounded-md">
+              Spring Boot 3.3
+            </span>
+            <span className="text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded-md">
+              ACID Compliant
+            </span>
+            <span className="text-[11px] font-mono bg-neutral-100 border border-neutral-200 text-neutral-600 px-2 py-0.5 rounded-md">
+              v1 API
             </span>
           </div>
 
-          <div className="flex border border-slate-200 rounded-sm mb-4 text-xs font-medium">
+          {/* Auth Mode Switcher */}
+          <div className="flex bg-neutral-100 p-1 rounded-full mb-5 text-xs font-semibold">
             <button
               type="button"
               onClick={() => {
                 setAuthMode('login');
                 setAuthError(null);
               }}
-              className={`flex-1 py-1.5 ${
-                authMode === 'login' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'
+              className={`flex-1 py-2 rounded-full transition-all cursor-pointer ${
+                authMode === 'login'
+                  ? 'bg-white text-neutral-900 shadow-xs'
+                  : 'text-neutral-500 hover:text-neutral-900'
               }`}
             >
               Sign In
@@ -231,50 +309,67 @@ export default function App() {
                 setAuthMode('register');
                 setAuthError(null);
               }}
-              className={`flex-1 py-1.5 ${
-                authMode === 'register' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'
+              className={`flex-1 py-2 rounded-full transition-all cursor-pointer ${
+                authMode === 'register'
+                  ? 'bg-white text-neutral-900 shadow-xs'
+                  : 'text-neutral-500 hover:text-neutral-900'
               }`}
             >
               Register User
             </button>
           </div>
 
+          {/* Structured Domain or Network Error Display */}
           {authError && (
-            <div className="mb-4 p-2.5 bg-rose-50 border border-rose-200 text-xs font-mono text-rose-800">
-              <div className="font-semibold">
-                [{authError.status}] {authError.code}
+            <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-xs rounded-2xl text-rose-900">
+              <div className="font-semibold flex items-center justify-between">
+                <span>
+                  [{authError.status}] {authError.code}
+                </span>
+                <span className="font-mono text-[10px] text-rose-600">{authError.error}</span>
               </div>
-              <div className="mt-0.5 text-rose-700">{authError.message}</div>
+              <div className="mt-1 text-rose-700 leading-relaxed font-sans">{authError.message}</div>
+              {authError.code === 'BACKEND_OFFLINE' && (
+                <div className="mt-2.5 pt-2 border-t border-rose-200/80 text-[11px] font-mono text-neutral-700">
+                  Tip: Start the backend server in repository root:
+                  <div className="mt-1 bg-white/90 p-1.5 rounded-md border border-rose-200 text-neutral-900 font-bold">
+                    ./mvnw spring-boot:run
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
+          {/* Auth Form */}
+          <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-xs">
             {authMode === 'register' && (
               <div>
-                <label className="block text-slate-600 mb-1 font-medium">Full Name</label>
+                <label className="block text-neutral-700 mb-1 font-semibold">Full Name</label>
                 <input
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Alice Doe"
-                  className="w-full border border-slate-300 px-2.5 py-1.5 rounded-sm focus:outline-none focus:border-slate-900"
+                  placeholder="Alex Taylor"
+                  className="w-full border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 transition-all"
                 />
               </div>
             )}
+
             <div>
-              <label className="block text-slate-600 mb-1 font-medium">Email</label>
+              <label className="block text-neutral-700 mb-1 font-semibold">Email Address</label>
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="engineer@mint.local"
-                className="w-full border border-slate-300 px-2.5 py-1.5 rounded-sm focus:outline-none focus:border-slate-900"
+                className="w-full border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 transition-all"
               />
             </div>
+
             <div>
-              <label className="block text-slate-600 mb-1 font-medium">
+              <label className="block text-neutral-700 mb-1 font-semibold">
                 Password {authMode === 'register' && '(min 8 chars)'}
               </label>
               <input
@@ -283,79 +378,168 @@ export default function App() {
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-slate-300 px-2.5 py-1.5 rounded-sm focus:outline-none focus:border-slate-900"
+                placeholder="••••••••"
+                className="w-full border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 transition-all"
               />
             </div>
+
             <button
               type="submit"
-              className="w-full bg-slate-900 text-white font-medium py-2 rounded-sm hover:bg-slate-800"
+              disabled={isSubmittingAuth}
+              className="w-full mt-2 bg-[#141b16] hover:bg-black text-white font-medium py-3 rounded-full transition-transform active:scale-[0.98] disabled:opacity-50 cursor-pointer shadow-xs flex items-center justify-center gap-2"
             >
-              {authMode === 'login' ? 'POST /api/v1/auth/login' : 'POST /api/v1/auth/register'}
+              {isSubmittingAuth ? (
+                <span>Connecting to Engine...</span>
+              ) : (
+                <>
+                  <span>{authMode === 'login' ? 'Sign In to Mint' : 'Create Mint Account'}</span>
+                  <span className="text-[10px] font-mono text-emerald-400 bg-neutral-800 px-1.5 py-0.5 rounded">
+                    {authMode === 'login' ? 'POST /auth/login' : 'POST /auth/register'}
+                  </span>
+                </>
+              )}
             </button>
           </form>
+
+          {/* Quick Pre-fill / Testing Helper */}
+          <div className="mt-6 pt-4 border-t border-neutral-100 flex items-center justify-between text-[11px] text-neutral-500">
+            <span>Development Quick-fill:</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEmail('engineer@mint.local');
+                setPassword('Password123!');
+                if (authMode === 'register') setFullName('Alice Engineer');
+              }}
+              className="text-emerald-700 hover:text-emerald-900 font-semibold underline cursor-pointer"
+            >
+              Fill Sample Credentials
+            </button>
+          </div>
         </div>
+
+        {/* 6 Logo Concepts Modal */}
+        <LogoConceptsModal
+          isOpen={showLogoModal}
+          onClose={() => setShowLogoModal(false)}
+        />
       </div>
     );
   }
 
-  const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
-
-  // -------------------- AUTHENTICATED CONSOLE --------------------
+  // =========================================================================
+  // VIEW 2: AUTHENTICATED USER (BACKEND FUNCTIONALITY CONSOLE)
+  // =========================================================================
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased">
-      {/* Top Session & JWT Bar */}
-      <header className="bg-white border-b border-slate-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#f7f9f7] text-[#0f172a] font-sohne antialiased selection:bg-[#a7f3d0] selection:text-[#064e3b]">
+      
+      {/* TOP HEADER: Branding & Session Control */}
+      <header className="bg-white border-b border-neutral-200/80 px-6 py-3 sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-900">
-            Mint // Core Ledger Console
-          </span>
-          <span className="text-[11px] font-mono bg-slate-100 border border-slate-200 px-2 py-0.5 text-slate-700">
-            {session.user.fullName} ({session.user.email})
-          </span>
-          <span className="text-[10px] font-mono bg-slate-900 text-white px-1.5 py-0.5">
-            {session.user.role}
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowLogoModal(true)}
+            className="flex items-center gap-2.5 cursor-pointer group focus:outline-none"
+            title="Concept 1: The Mint Monogram (Click to view all 6 logo concepts)"
+          >
+            <MintMonogramLogo size={36} />
+            <div className="text-left">
+              <div className="text-lg font-bold tracking-tight text-neutral-900 group-hover:text-emerald-700 transition-colors flex items-center gap-1.5">
+                <span>Mint</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 bg-neutral-100 border border-neutral-200 text-neutral-600 rounded">
+                  Ledger Console
+                </span>
+              </div>
+            </div>
+          </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono">
+        {/* User Session Chip & Engine Controls */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 bg-neutral-50 border border-neutral-200 px-3 py-1 rounded-full text-xs">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="font-semibold text-neutral-900">{session.user.fullName}</span>
+            <span className="text-neutral-400">•</span>
+            <span className="text-neutral-600 font-mono text-[11px]">{session.user.email}</span>
+            <span className="text-[10px] font-mono bg-[#141b16] text-white px-1.5 py-0.5 rounded font-bold">
+              {session.user.role}
+            </span>
+          </div>
+
+          <button
+            onClick={() => setShowLogoModal(true)}
+            className="text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-full transition-colors cursor-pointer"
+          >
+            🎨 Logo Concepts
+          </button>
+
           <button
             onClick={handleManualTokenRefresh}
             title="Rotates single-use refreshToken via POST /api/v1/auth/refresh"
-            className="border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 text-slate-700"
+            className="text-xs font-mono border border-neutral-300 bg-white px-3 py-1.5 rounded-full hover:bg-neutral-50 text-neutral-700 transition-colors cursor-pointer"
           >
-            Rotate Refresh Token
+            ↻ Rotate Token
           </button>
+
           <button
-            onClick={loadAccounts}
-            className="border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 text-slate-700"
+            onClick={() => void loadAccounts()}
+            disabled={isLoadingAccounts}
+            className="text-xs font-mono border border-neutral-300 bg-white px-3 py-1.5 rounded-full hover:bg-neutral-50 text-neutral-700 transition-colors cursor-pointer disabled:opacity-50"
           >
-            Sync State
+            {isLoadingAccounts ? 'Syncing...' : 'Sync State'}
           </button>
+
           <button
             onClick={handleLogout}
-            className="border border-slate-300 bg-white px-2.5 py-1 hover:bg-rose-50 hover:border-rose-300 text-rose-700"
+            className="text-xs font-mono border border-rose-200 bg-white px-3 py-1.5 rounded-full hover:bg-rose-50 text-rose-700 transition-colors cursor-pointer"
           >
             Sign Out
           </button>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto p-6 space-y-6">
-        {/* 1. Account Balances Grid */}
-        <section>
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Wallets &amp; Accounts ({accounts.length})
-            </h2>
+      {/* Token Notice Banner */}
+      {tokenRefreshNotice && (
+        <div className="bg-emerald-600 text-white text-xs py-1.5 px-6 text-center font-medium shadow-xs">
+          {tokenRefreshNotice}
+        </div>
+      )}
+
+      {/* MAIN CONSOLE WORKSPACE */}
+      <main className="max-w-7xl mx-auto p-5 sm:p-7 space-y-7">
+        
+        {/* 1. WALLETS & ACCOUNTS OVERVIEW (GET /api/v1/accounts) */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-neutral-500">
+                Wallets &amp; Accounts ({accounts.length})
+              </div>
+              <div className="flex items-baseline tracking-tight mt-1">
+                <span className="text-2xl font-bold text-neutral-900 mr-1">$</span>
+                <span className="text-4xl font-bold text-neutral-900 tracking-tight">
+                  {balanceWhole}
+                </span>
+                <span className="text-4xl font-bold text-neutral-400">
+                  .{balanceCents}
+                </span>
+                <span className="text-xs text-neutral-500 font-medium ml-3">
+                  Combined Total Balance across all currencies
+                </span>
+              </div>
+            </div>
+
             <button
               onClick={() => setShowWalletModal(true)}
-              className="text-xs font-medium bg-slate-900 text-white px-3 py-1.5 rounded-sm hover:bg-slate-800"
+              className="bg-[#141b16] hover:bg-black text-white px-4 py-2 rounded-full font-medium text-xs flex items-center gap-1.5 shadow-xs transition-transform active:scale-[0.98] cursor-pointer"
             >
-              + New Account
+              <span className="text-base font-light">+</span>
+              <span>New Account</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Cards Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {accounts.map((acc) => {
               const isSelected = acc.id === selectedAccountId;
               return (
@@ -363,35 +547,36 @@ export default function App() {
                   key={acc.id}
                   onClick={() => {
                     setSelectedAccountId(acc.id);
+                    setSourceId(acc.id);
                     setPageNumber(0);
                   }}
-                  className={`cursor-pointer bg-white border p-4 rounded-sm transition-colors ${
+                  className={`bg-white border rounded-2xl p-4.5 cursor-pointer transition-all shadow-2xs ${
                     isSelected
-                      ? 'border-slate-900 ring-1 ring-slate-900'
-                      : 'border-slate-200 hover:border-slate-400'
+                      ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs'
+                      : 'border-neutral-200/90 hover:border-neutral-300'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-mono font-semibold px-1.5 py-0.5 bg-slate-100 border border-slate-200">
+                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-neutral-100 border border-neutral-200 text-neutral-800">
                       {acc.currency}
                     </span>
                     {acc.frozen ? (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 bg-rose-50 text-rose-700 border border-rose-200">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">
                         FROZEN
                       </span>
                     ) : (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
                         ACTIVE
                       </span>
                     )}
                   </div>
 
-                  <div className="text-lg font-mono font-semibold tabular-nums text-slate-900 my-1">
+                  <div className="text-xl font-bold tracking-tight text-neutral-900 my-1.5">
                     {formatCurrency(acc.balance, acc.currency)}
                   </div>
 
-                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono text-slate-500">
-                    <span className="truncate max-w-[160px]" title={acc.id}>
+                  <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px] font-mono text-neutral-500">
+                    <span className="truncate max-w-[140px]" title={acc.id}>
                       {acc.id}
                     </span>
                     <button
@@ -400,7 +585,7 @@ export default function App() {
                         e.stopPropagation();
                         copyUuid(acc.id);
                       }}
-                      className="text-slate-700 hover:text-slate-950 underline ml-2 shrink-0"
+                      className="text-emerald-700 hover:text-emerald-900 font-semibold underline shrink-0 ml-2"
                     >
                       {copiedId === acc.id ? 'Copied' : 'Copy ID'}
                     </button>
@@ -409,47 +594,59 @@ export default function App() {
               );
             })}
 
-            {accounts.length === 0 && (
-              <div className="col-span-full bg-white border border-slate-200 p-6 text-center text-xs font-mono text-slate-500">
-                No wallets provisioned for this user. Click "+ New Account" to initialize a ledger account.
+            {accounts.length === 0 && !isLoadingAccounts && (
+              <div className="col-span-full bg-white border border-neutral-200/90 rounded-2xl p-8 text-center text-xs text-neutral-500">
+                No wallets provisioned for this user yet. Click <strong>+ New Account</strong> to initialize your first ledger wallet!
               </div>
             )}
           </div>
         </section>
 
-        {/* 2. Main Two-Column Workspace: Transfer Console + Double-Entry Statement */}
+        {/* 2. TWO-COLUMN MAIN ENGINE: TRANSFER CONSOLE + DOUBLE-ENTRY STATEMENT */}
         <div className="grid grid-cols-12 gap-6">
-          {/* Left Column: Transfer Dispatch & Idempotency Exerciser */}
+          
+          {/* LEFT COLUMN: TRANSFER CONSOLE & WIRE TRACE */}
           <div className="col-span-12 lg:col-span-5 space-y-4">
-            <section className="bg-white border border-slate-200 rounded-sm p-4">
-              <div className="border-b border-slate-200 pb-2.5 mb-4 flex items-center justify-between">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Transfer Console
-                </h2>
-                <span className="text-[11px] font-mono text-slate-400">POST /api/v1/transfers</span>
+            
+            {/* Transfer Dispatch Card */}
+            <section className="bg-white border border-neutral-200/90 rounded-3xl p-5 shadow-xs">
+              <div className="border-b border-neutral-100 pb-3 mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-neutral-900">
+                    Transfer Console
+                  </h2>
+                  <p className="text-[11px] text-neutral-500">
+                    Dispatches double-entry transaction to backend
+                  </p>
+                </div>
+                <span className="text-[10px] font-mono bg-neutral-100 border border-neutral-200 px-2 py-0.5 rounded text-neutral-600">
+                  POST /api/v1/transfers
+                </span>
               </div>
 
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  executeTransferCall(idempotencyKey);
+                  void executeTransferCall(idempotencyKey);
                 }}
-                className="space-y-3 text-xs"
+                className="space-y-3.5 text-xs"
               >
                 <div>
-                  <label className="block text-slate-600 mb-1 font-medium">Source Account</label>
+                  <label className="block text-neutral-700 mb-1 font-semibold">
+                    Source Account
+                  </label>
                   <select
                     value={sourceId}
                     onChange={(e) => setSourceId(e.target.value)}
                     required
-                    className="w-full font-mono border border-slate-300 px-2.5 py-1.5 rounded-sm bg-white focus:outline-none focus:border-slate-900"
+                    className="w-full font-mono border border-neutral-300 px-3 py-2 rounded-xl bg-white text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20"
                   >
                     <option value="" disabled>
                       Select source account...
                     </option>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
-                        [{a.currency}] {formatCurrency(a.balance, a.currency)} — {a.id.slice(0, 8)}...
+                        [{a.currency}] {formatCurrency(a.balance, a.currency)} — {a.id.slice(0, 10)}...
                       </option>
                     ))}
                   </select>
@@ -457,7 +654,9 @@ export default function App() {
 
                 <div>
                   <div className="flex justify-between items-center mb-1">
-                    <label className="text-slate-600 font-medium">Destination Account UUID</label>
+                    <label className="text-neutral-700 font-semibold">
+                      Destination Account UUID
+                    </label>
                     {accounts.length > 1 && (
                       <button
                         type="button"
@@ -465,9 +664,9 @@ export default function App() {
                           const other = accounts.find((a) => a.id !== sourceId);
                           if (other) setDestinationId(other.id);
                         }}
-                        className="text-[11px] font-mono text-slate-500 underline hover:text-slate-900"
+                        className="text-[11px] font-mono text-emerald-700 hover:underline font-semibold"
                       >
-                        Fill 2nd Wallet
+                        Fill Other Wallet
                       </button>
                     )}
                   </div>
@@ -477,12 +676,12 @@ export default function App() {
                     value={destinationId}
                     onChange={(e) => setDestinationId(e.target.value)}
                     placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                    className="w-full font-mono border border-slate-300 px-2.5 py-1.5 rounded-sm focus:outline-none focus:border-slate-900"
+                    className="w-full font-mono border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 mb-1 font-medium">
+                  <label className="block text-neutral-700 mb-1 font-semibold">
                     Amount ({accounts.find((a) => a.id === sourceId)?.currency || 'Currency'})
                   </label>
                   <input
@@ -492,84 +691,84 @@ export default function App() {
                     required
                     value={transferAmount}
                     onChange={(e) => setTransferAmount(e.target.value)}
-                    className="w-full font-mono tabular-nums border border-slate-300 px-2.5 py-1.5 rounded-sm focus:outline-none focus:border-slate-900"
+                    className="w-full font-mono tabular-nums border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20"
                   />
                 </div>
 
                 {/* Visible Idempotency Key Chip */}
-                <div className="pt-1">
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-slate-600 font-medium">Header: Idempotency-Key</label>
+                <div className="p-3 bg-neutral-50 rounded-2xl border border-neutral-200/80">
+                  <div className="flex justify-between items-center mb-1 text-[11px]">
+                    <span className="font-semibold text-neutral-600">Header: Idempotency-Key</span>
                     <button
                       type="button"
                       onClick={() => setIdempotencyKey(crypto.randomUUID())}
-                      className="text-[11px] font-mono text-slate-700 underline hover:text-slate-950"
+                      className="text-emerald-700 hover:underline font-semibold"
                     >
-                      Generate New UUID
+                      Regenerate UUID
                     </button>
                   </div>
-                  <div className="flex items-center bg-slate-50 border border-slate-300 px-2.5 py-1.5 rounded-sm font-mono text-[11px] text-slate-700">
-                    <span className="truncate flex-1">{idempotencyKey}</span>
+                  <div className="font-mono text-[11px] text-neutral-800 truncate font-semibold">
+                    {idempotencyKey}
                   </div>
                 </div>
 
-                <div className="pt-2 flex gap-2">
+                <div className="pt-1 flex gap-2">
                   <button
                     type="submit"
-                    disabled={isSubmitting || !sourceId}
-                    className="flex-1 bg-slate-900 text-white font-medium py-2 rounded-sm hover:bg-slate-800 disabled:opacity-50"
+                    disabled={isSubmittingTransfer || !sourceId}
+                    className="flex-1 bg-[#141b16] hover:bg-black text-white font-medium py-3 rounded-full transition-transform active:scale-[0.98] disabled:opacity-50 cursor-pointer shadow-xs"
                   >
-                    Execute Transfer
+                    {isSubmittingTransfer ? 'Executing...' : 'Execute Transfer'}
                   </button>
                   <button
                     type="button"
-                    disabled={isSubmitting || !sourceId}
-                    onClick={() => executeTransferCall(idempotencyKey)}
-                    title="Re-sends the exact same payload and Idempotency-Key without rotating it"
-                    className="px-3 bg-white border border-slate-300 text-slate-800 font-mono py-2 rounded-sm hover:bg-slate-100 disabled:opacity-50"
+                    disabled={isSubmittingTransfer || !sourceId}
+                    onClick={() => void executeTransferCall(idempotencyKey)}
+                    title="Re-sends the exact same payload and Idempotency-Key without rotating it to prove idempotency"
+                    className="px-4 bg-white border border-neutral-300 text-neutral-800 font-mono py-3 rounded-full hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
                   >
                     Simulate Retry
                   </button>
                 </div>
               </form>
 
-              {/* Structured Domain Error Display */}
+              {/* Domain Error Display */}
               {transferError && (
-                <div className="mt-4 p-3 bg-rose-50 border border-rose-200 font-mono text-xs text-rose-900">
-                  <div className="flex justify-between font-semibold">
+                <div className="mt-4 p-3 bg-rose-50 border border-rose-200 font-mono text-xs text-rose-900 rounded-2xl">
+                  <div className="flex justify-between font-bold">
                     <span>{transferError.code}</span>
                     <span>HTTP {transferError.status}</span>
                   </div>
-                  <div className="mt-1 text-rose-700">{transferError.message}</div>
+                  <div className="mt-1 text-rose-700 font-sans">{transferError.message}</div>
                 </div>
               )}
 
               {/* Last Transfer Receipt */}
               {lastTransfer && !transferError && (
-                <div className="mt-4 p-3 bg-emerald-50/60 border border-emerald-200 font-mono text-xs text-slate-800 space-y-1">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-emerald-800">
+                <div className="mt-4 p-3 bg-emerald-50/70 border border-emerald-200 font-mono text-xs text-emerald-950 rounded-2xl space-y-1">
+                  <div className="flex justify-between items-center font-bold">
+                    <span className="text-emerald-800">
                       Transfer {lastTransfer.status}
                     </span>
-                    <span className="text-[11px] text-slate-500">
+                    <span>
                       {formatCurrency(lastTransfer.amount, lastTransfer.currency)}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-600 truncate">
+                  <div className="text-[11px] text-emerald-700 truncate">
                     TX ID: {lastTransfer.id}
                   </div>
-                  <div className="text-[11px] text-slate-600 truncate">
+                  <div className="text-[11px] text-emerald-600 truncate">
                     Idempotency: {lastTransfer.idempotencyKey}
                   </div>
                 </div>
               )}
             </section>
 
-            {/* Live HTTP Wire Trace Inspector */}
+            {/* Live HTTP Wire Trace Telemetry */}
             {lastTrace && (
-              <section className="bg-slate-900 text-slate-100 rounded-sm p-4 font-mono text-xs">
-                <div className="flex justify-between items-center border-b border-slate-800 pb-2 mb-2 text-[11px]">
-                  <span className="text-slate-400">
+              <section className="bg-[#0f1712] text-neutral-100 rounded-3xl p-4.5 font-mono text-xs shadow-md">
+                <div className="flex justify-between items-center border-b border-neutral-800 pb-2 mb-2 text-[11px]">
+                  <span className="text-emerald-400 font-bold">
                     {lastTrace.method} {lastTrace.path}
                   </span>
                   <span
@@ -583,27 +782,27 @@ export default function App() {
                   </span>
                 </div>
                 {lastTrace.idempotencyKey && (
-                  <div className="text-[11px] text-slate-400 mb-2 truncate">
+                  <div className="text-[11px] text-neutral-400 mb-2 truncate">
                     Idempotency-Key: {lastTrace.idempotencyKey}
                   </div>
                 )}
-                <pre className="overflow-x-auto max-h-48 text-[11px] text-slate-300 leading-relaxed">
+                <pre className="overflow-x-auto max-h-48 text-[11px] text-neutral-300 leading-relaxed">
                   {JSON.stringify(lastTrace.responseBody, null, 2)}
                 </pre>
               </section>
             )}
           </div>
 
-          {/* Right Column: Paginated Double-Entry Ledger Statement Table */}
+          {/* RIGHT COLUMN: DOUBLE-ENTRY LEDGER STATEMENT */}
           <div className="col-span-12 lg:col-span-7">
-            <section className="bg-white border border-slate-200 rounded-sm">
-              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <section className="bg-white border border-neutral-200/90 rounded-3xl shadow-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <h2 className="text-sm font-bold text-neutral-900">
                     Double-Entry Ledger Statement
                   </h2>
                   {selectedAccount && (
-                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    <p className="text-[11px] font-mono text-neutral-500 mt-0.5">
                       Account: {selectedAccount.id} ({selectedAccount.currency})
                     </p>
                   )}
@@ -611,21 +810,21 @@ export default function App() {
 
                 {ledgerPage && (
                   <div className="flex items-center gap-2 text-xs font-mono">
-                    <span className="text-slate-500">
+                    <span className="text-neutral-500">
                       Page {ledgerPage.number + 1} of {Math.max(1, ledgerPage.totalPages)} (
                       {ledgerPage.totalElements} entries)
                     </span>
                     <button
                       disabled={ledgerPage.first}
                       onClick={() => setPageNumber((p) => Math.max(0, p - 1))}
-                      className="border border-slate-300 px-2 py-0.5 disabled:opacity-40 hover:bg-slate-50"
+                      className="border border-neutral-300 px-2.5 py-1 rounded-md disabled:opacity-40 hover:bg-neutral-50 cursor-pointer"
                     >
                       Prev
                     </button>
                     <button
                       disabled={ledgerPage.last}
                       onClick={() => setPageNumber((p) => p + 1)}
-                      className="border border-slate-300 px-2 py-0.5 disabled:opacity-40 hover:bg-slate-50"
+                      className="border border-neutral-300 px-2.5 py-1 rounded-md disabled:opacity-40 hover:bg-neutral-50 cursor-pointer"
                     >
                       Next
                     </button>
@@ -636,53 +835,53 @@ export default function App() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="py-2.5 px-4">Direction</th>
-                      <th className="py-2.5 px-4 text-right">Amount</th>
-                      <th className="py-2.5 px-4">Entry ID</th>
-                      <th className="py-2.5 px-4">Linked Transfer ID</th>
-                      <th className="py-2.5 px-4">Timestamp (UTC)</th>
+                    <tr className="border-b border-neutral-100 bg-neutral-50/70 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 font-sohne">
+                      <th className="py-3 px-4">Direction</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">Entry ID</th>
+                      <th className="py-3 px-4">Linked Transfer ID</th>
+                      <th className="py-3 px-4">Timestamp (UTC)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono text-xs">
+                  <tbody className="divide-y divide-neutral-100 font-mono text-xs">
                     {ledgerPage?.content.map((entry) => {
                       const isCredit = entry.direction === 'CREDIT';
-                      const curr = selectedAccount?.currency || 'INR';
+                      const curr = selectedAccount?.currency || 'USD';
                       return (
-                        <tr key={entry.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4">
+                        <tr key={entry.id} className="hover:bg-neutral-50/80 transition-colors">
+                          <td className="py-3 px-4">
                             <span
-                              className={`inline-block px-1.5 py-0.5 text-[10px] font-semibold border ${
+                              className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full border ${
                                 isCredit
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
                               }`}
                             >
                               {entry.direction}
                             </span>
                           </td>
                           <td
-                            className={`py-2.5 px-4 text-right tabular-nums font-medium ${
-                              isCredit ? 'text-emerald-700' : 'text-rose-700'
+                            className={`py-3 px-4 text-right tabular-nums font-bold ${
+                              isCredit ? 'text-emerald-700' : 'text-neutral-900'
                             }`}
                           >
                             {isCredit ? '+' : '-'}
                             {formatCurrency(entry.amount, curr)}
                           </td>
-                          <td className="py-2.5 px-4 text-slate-500" title={entry.id}>
+                          <td className="py-3 px-4 text-neutral-500" title={entry.id}>
                             {entry.id.slice(0, 8)}...
                           </td>
-                          <td className="py-2.5 px-4">
+                          <td className="py-3 px-4">
                             <button
                               type="button"
-                              onClick={() => handleInspectTransfer(entry.transferId)}
-                              className="text-slate-800 underline hover:text-slate-950"
-                              title="Click to inspect full TransferResponse via GET /api/v1/transfers/{id}"
+                              onClick={() => void handleInspectTransfer(entry.transferId)}
+                              className="text-emerald-700 hover:text-emerald-950 underline font-semibold cursor-pointer"
+                              title="Click to inspect Transfer record via GET /api/v1/transfers/{id}"
                             >
                               {entry.transferId.slice(0, 12)}...
                             </button>
                           </td>
-                          <td className="py-2.5 px-4 text-slate-400 tabular-nums">
+                          <td className="py-3 px-4 text-neutral-400 tabular-nums">
                             {new Date(entry.createdAt).toISOString().replace('T', ' ').slice(0, 19)}
                           </td>
                         </tr>
@@ -691,8 +890,10 @@ export default function App() {
 
                     {(!ledgerPage || ledgerPage.empty) && (
                       <tr>
-                        <td colSpan={5} className="py-10 text-center text-slate-400">
-                          No immutable ledger entries recorded for this account yet.
+                        <td colSpan={5} className="py-12 text-center text-neutral-400 font-sans text-xs">
+                          No immutable double-entry ledger entries recorded for this account yet.
+                          <br />
+                          Execute a transfer above to generate synchronized debit and credit entries.
                         </td>
                       </tr>
                     )}
@@ -704,28 +905,30 @@ export default function App() {
         </div>
       </main>
 
+      {/* -------------------- MODALS -------------------- */}
+
       {/* Modal: Provision New Wallet */}
       {showWalletModal && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-slate-200 rounded-sm w-full max-w-sm p-5">
-            <div className="flex justify-between items-center border-b border-slate-200 pb-2.5 mb-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-800">
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-neutral-200 rounded-3xl w-full max-w-sm p-6 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-neutral-100 pb-3 mb-4">
+              <h3 className="text-sm font-bold text-neutral-900">
                 Provision New Account
               </h3>
               <button
                 onClick={() => setShowWalletModal(false)}
-                className="text-xs font-mono text-slate-400 hover:text-slate-800"
+                className="w-7 h-7 rounded-full bg-neutral-100 text-neutral-500 hover:text-neutral-800 flex items-center justify-center text-sm"
               >
-                [ESC]
+                ✕
               </button>
             </div>
-            <form onSubmit={handleCreateWallet} className="space-y-3 text-xs">
+            <form onSubmit={handleCreateWallet} className="space-y-3.5 text-xs">
               <div>
-                <label className="block text-slate-600 mb-1 font-medium">Currency</label>
+                <label className="block text-neutral-700 mb-1 font-semibold">Currency</label>
                 <select
                   value={newCurrency}
                   onChange={(e) => setNewCurrency(e.target.value as Currency)}
-                  className="w-full font-mono border border-slate-300 px-2.5 py-1.5 rounded-sm bg-white"
+                  className="w-full font-mono border border-neutral-300 px-3 py-2 rounded-xl bg-white text-neutral-900 focus:outline-none focus:border-emerald-600"
                 >
                   {CURRENCIES.map((c) => (
                     <option key={c} value={c}>
@@ -735,8 +938,8 @@ export default function App() {
                 </select>
               </div>
               <div>
-                <label className="block text-slate-600 mb-1 font-medium">
-                  Initial Deposit (Optional)
+                <label className="block text-neutral-700 mb-1 font-semibold">
+                  Initial Deposit
                 </label>
                 <input
                   type="number"
@@ -744,20 +947,20 @@ export default function App() {
                   min="0"
                   value={initialDeposit}
                   onChange={(e) => setInitialDeposit(e.target.value)}
-                  className="w-full font-mono tabular-nums border border-slate-300 px-2.5 py-1.5 rounded-sm"
+                  className="w-full font-mono tabular-nums border border-neutral-300 px-3 py-2 rounded-xl text-neutral-900 focus:outline-none focus:border-emerald-600"
                 />
               </div>
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowWalletModal(false)}
-                  className="px-3 py-1.5 border border-slate-300 text-slate-700"
+                  className="px-4 py-2 border border-neutral-300 rounded-full text-neutral-700 hover:bg-neutral-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-3 py-1.5 bg-slate-900 text-white font-medium"
+                  className="px-5 py-2 bg-[#141b16] hover:bg-black text-white rounded-full font-medium"
                 >
                   POST /api/v1/accounts
                 </button>
@@ -769,45 +972,45 @@ export default function App() {
 
       {/* Modal: Linked Transfer Inspector */}
       {inspectedTransfer && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-slate-200 rounded-sm w-full max-w-md p-5 font-mono text-xs">
-            <div className="flex justify-between items-center border-b border-slate-200 pb-2.5 mb-3">
-              <span className="font-sans font-semibold uppercase tracking-wider text-slate-700">
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-neutral-200 rounded-3xl w-full max-w-md p-6 font-mono text-xs shadow-2xl">
+            <div className="flex justify-between items-center border-b border-neutral-100 pb-3 mb-4">
+              <span className="font-sohne font-bold text-neutral-900 text-sm">
                 Transfer Audit Record
               </span>
               <button
                 onClick={() => setInspectedTransfer(null)}
-                className="text-slate-400 hover:text-slate-900"
+                className="w-7 h-7 rounded-full bg-neutral-100 text-neutral-500 hover:text-neutral-800 flex items-center justify-center text-sm"
               >
-                [CLOSE]
+                ✕
               </button>
             </div>
-            <div className="space-y-2 text-[11px]">
+            <div className="space-y-2.5 text-[11px]">
               <div className="flex justify-between">
-                <span className="text-slate-500">Transfer ID:</span>
-                <span className="text-slate-900">{inspectedTransfer.id}</span>
+                <span className="text-neutral-500">Transfer ID:</span>
+                <span className="text-neutral-900 font-bold">{inspectedTransfer.id}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Idempotency Key:</span>
-                <span className="text-slate-900">{inspectedTransfer.idempotencyKey}</span>
+                <span className="text-neutral-500">Idempotency Key:</span>
+                <span className="text-neutral-900 font-bold">{inspectedTransfer.idempotencyKey}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Source Account:</span>
-                <span className="text-slate-900">{inspectedTransfer.sourceAccountId}</span>
+                <span className="text-neutral-500">Source Account:</span>
+                <span className="text-neutral-900">{inspectedTransfer.sourceAccountId}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Destination Account:</span>
-                <span className="text-slate-900">{inspectedTransfer.destinationAccountId}</span>
+                <span className="text-neutral-500">Destination Account:</span>
+                <span className="text-neutral-900">{inspectedTransfer.destinationAccountId}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Amount:</span>
-                <span className="text-slate-900 font-semibold">
+                <span className="text-neutral-500">Amount:</span>
+                <span className="text-neutral-900 font-bold text-xs">
                   {formatCurrency(inspectedTransfer.amount, inspectedTransfer.currency)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Status:</span>
-                <span className="text-slate-900 font-semibold">{inspectedTransfer.status}</span>
+                <span className="text-neutral-500">Status:</span>
+                <span className="text-emerald-700 font-bold">{inspectedTransfer.status}</span>
               </div>
               {inspectedTransfer.failureReason && (
                 <div className="flex justify-between text-rose-700">
@@ -816,19 +1019,25 @@ export default function App() {
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-slate-500">Created At:</span>
-                <span className="text-slate-900">{inspectedTransfer.createdAt}</span>
+                <span className="text-neutral-500">Created At:</span>
+                <span className="text-neutral-900">{inspectedTransfer.createdAt}</span>
               </div>
               {inspectedTransfer.completedAt && (
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Completed At:</span>
-                  <span className="text-slate-900">{inspectedTransfer.completedAt}</span>
+                  <span className="text-neutral-500">Completed At:</span>
+                  <span className="text-neutral-900">{inspectedTransfer.completedAt}</span>
                 </div>
               )}
             </div>
           </div>
         </div>
       )}
+
+      {/* Modal: 6 Logo Concepts Showcase */}
+      <LogoConceptsModal
+        isOpen={showLogoModal}
+        onClose={() => setShowLogoModal(false)}
+      />
     </div>
   );
 }

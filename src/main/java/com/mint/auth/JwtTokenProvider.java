@@ -84,6 +84,15 @@ public class JwtTokenProvider {
         }
     }
 
+    /**
+     * Calculates remaining time to expiration in milliseconds.
+     */
+    public long getRemainingExpirationMs(String token) {
+        Claims claims = parseClaims(token);
+        long diff = claims.getExpiration().getTime() - System.currentTimeMillis();
+        return Math.max(0, diff);
+    }
+
     public long getTokenValidityInMilliseconds() {
         return tokenValidityInMilliseconds;
     }

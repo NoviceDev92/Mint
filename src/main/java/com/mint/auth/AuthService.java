@@ -22,6 +22,7 @@ public class AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
+    private final TokenBlacklistService tokenBlacklistService;
     private final long refreshExpirationMs;
 
     public AuthService(
@@ -29,12 +30,14 @@ public class AuthService {
             RefreshTokenRepository refreshTokenRepository,
             PasswordEncoder passwordEncoder,
             JwtTokenProvider jwtTokenProvider,
+            TokenBlacklistService tokenBlacklistService,
             //@Value is used here to make a default incase required key not found
             @Value("${mint.jwt.refresh-expiration-ms:604800000}") long refreshExpirationMs) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenProvider = jwtTokenProvider;
+        this.tokenBlacklistService = tokenBlacklistService;
         this.refreshExpirationMs = refreshExpirationMs;
     }
 
@@ -122,6 +125,17 @@ public class AuthService {
 
         // 5. Issue a new access token and a replacement refresh token in the SAME family
         return generateAuthResponse(user, storedToken.getFamilyId());
+    }
+
+    /**
+     * Revokes the current access token by adding it to Redis blacklist until its natural expiration.
+     */
+    public void logout(String authHeader) {
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            String token = authHeader.substring(7);
+            long remainingMs = jwtTokenProvider.getRemainingExpirationMs(token);
+            tokenBlacklistService.blacklistToken(token, remainingMs);
+        }
     }
 
     /**

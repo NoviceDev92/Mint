@@ -49,8 +49,10 @@ public class AuthController {
 
     /**
      * Authenticates an existing user and returns access + refresh tokens.
+     * Rate-limited to 5 attempts per minute per IP to prevent brute-force attacks.
      * POST /api/v1/auth/login
      */
+    @com.mint.ratelimit.RateLimited(keyPrefix = "login", limit = 5, windowSeconds = 60)
     @PostMapping("/login")
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
@@ -65,6 +67,16 @@ public class AuthController {
     public ResponseEntity<AuthResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
         AuthResponse response = authService.refreshToken(request);
         return ResponseEntity.ok(response);
+    }
+
+    /**
+     * Revokes the current access token immediately via Redis blacklist.
+     * POST /api/v1/auth/logout
+     */
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(@RequestHeader(value = "Authorization", required = false) String authHeader) {
+        authService.logout(authHeader);
+        return ResponseEntity.noContent().build();
     }
 
     /**

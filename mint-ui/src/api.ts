@@ -13,7 +13,7 @@ import type {
   UserResponse,
 } from './types';
 
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+const BASE_URL = import.meta.env.VITE_API_URL !== undefined ? import.meta.env.VITE_API_URL : '';
 const STORAGE_KEY = 'mint_auth_session';
 
 // Single-flight lock so concurrent 401s don't burn single-use refresh tokens
@@ -76,7 +76,33 @@ async function request<T>(
   }
 
   const start = performance.now();
-  const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+  } catch {
+    const latencyMs = Math.round(performance.now() - start);
+    const connectionError: ApiErrorResponse = {
+      timestamp: new Date().toISOString(),
+      status: 0,
+      error: 'Backend Unreachable',
+      code: 'BACKEND_OFFLINE',
+      message:
+        'Could not connect to Spring Boot backend at http://localhost:8080. Please make sure the backend is running (run `./mvnw spring-boot:run` in the terminal).',
+      path,
+    };
+    if (traceListener) {
+      traceListener({
+        method: options.method || 'GET',
+        path,
+        status: 0,
+        latencyMs,
+        idempotencyKey: headers.get('Idempotency-Key') || undefined,
+        responseBody: connectionError,
+      });
+    }
+    throw connectionError;
+  }
+
   const latencyMs = Math.round(performance.now() - start);
 
   // Automatic 401 Refresh & Replay
@@ -110,7 +136,7 @@ async function request<T>(
       timestamp: new Date().toISOString(),
       status: res.status,
       error: res.statusText,
-      code: 'NETWORK_OR_HTTP_ERROR',
+      code: 'HTTP_ERROR',
       message: `Request failed with status ${res.status}`,
       path,
     };

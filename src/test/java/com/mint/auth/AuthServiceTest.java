@@ -42,6 +42,9 @@ class AuthServiceTest {
     @Mock
     private JwtTokenProvider jwtTokenProvider;
 
+    @Mock
+    private TokenBlacklistService tokenBlacklistService;
+
     private AuthService authService;
 
     private User testUser;
@@ -54,6 +57,7 @@ class AuthServiceTest {
                 refreshTokenRepository,
                 passwordEncoder,
                 jwtTokenProvider,
+                tokenBlacklistService,
                 604800000L // 7 days
         );
 
@@ -170,6 +174,16 @@ class AuthServiceTest {
 
         assertThat(expiredToken.isRevoked()).isTrue();
         verify(refreshTokenRepository).save(expiredToken);
+    }
+
+    @Test
+    @DisplayName("logout extracts token and calls tokenBlacklistService with remaining TTL")
+    void shouldBlacklistTokenOnLogout() {
+        when(jwtTokenProvider.getRemainingExpirationMs("valid-jwt-token")).thenReturn(500000L);
+
+        authService.logout("Bearer valid-jwt-token");
+
+        verify(tokenBlacklistService).blacklistToken("valid-jwt-token", 500000L);
     }
 }
 

@@ -35,6 +35,12 @@
 			<artifactId>spring-boot-starter-data-jpa</artifactId>
 		</dependency>
 
+		<!-- Redis: For distributed rate limiting, idempotency locks, and account caching -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis</artifactId>
+		</dependency>
+
 		<!-- Security: For authentication, authorization, and BCrypt password hashing -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

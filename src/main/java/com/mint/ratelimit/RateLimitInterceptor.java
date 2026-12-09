@@ -1,0 +1,81 @@
+package com.mint.ratelimit;
+
+import com.mint.common.exception.RateLimitExceededException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.lang.NonNull;
+import org.springframework.stereotype.Component;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerInterceptor;
+
+import java.security.Principal;
+
+/**
+ * Spring MVC Interceptor that inspects @RateLimited annotations on controller methods
+ * and coordinates with RateLimiterService to throttle requests via Redis.
+ */
+@Component
+public class RateLimitInterceptor implements HandlerInterceptor {
+
+    private final RateLimiterService rateLimiterService;
+
+    public RateLimitInterceptor(RateLimiterService rateLimiterService) {
+        this.rateLimiterService = rateLimiterService;
+    }
+
+    @Override
+    public boolean preHandle(
+            @NonNull HttpServletRequest request,
+            @NonNull HttpServletResponse response,
+            @NonNull Object handler) {
+
+        if (!(handler instanceof HandlerMethod handlerMethod)) {
+            return true;
+        }
+
+        RateLimited rateLimited = handlerMethod.getMethodAnnotation(RateLimited.class);
+        if (rateLimited == null) {
+            return true;
+        }
+
+        // Identify client: authenticated user email, or fallback to client IP
+        Principal principal = request.getUserPrincipal();
+        String identifier = principal != null && principal.getName() != null
+                ? principal.getName()
+                : getClientIp(request);
+
+        String prefix = !rateLimited.keyPrefix().isEmpty()
+                ? rateLimited.keyPrefix()
+                : handlerMethod.getMethod().getName();
+
+        String key = prefix + ":" + identifier;
+
+        RateLimiterService.RateLimitResult result = rateLimiterService.checkRateLimit(
+                key,
+                rateLimited.limit(),
+                rateLimited.windowSeconds()
+        );
+
+        response.setHeader("X-RateLimit-Limit", String.valueOf(result.maxLimit()));
+        response.setHeader("X-RateLimit-Remaining", String.valueOf(result.remaining()));
+        response.setHeader("X-RateLimit-Reset", String.valueOf(result.resetSeconds()));
+
+        if (!result.allowed()) {
+            throw new RateLimitExceededException(
+                    "Rate limit exceeded. Please retry in " + result.resetSeconds() + " seconds.",
+                    result.resetSeconds()
+            );
+        }
+
+        return true;
+    }
+
+    private String getClientIp(HttpServletRequest request) {
+        String xForwardedFor = request.getHeader("X-Forwarded-For");
+        if (xForwardedFor != null && !xForwardedFor.isBlank()) {
+            return xForwardedFor.split(",")[0].trim();
+        }
+        return request.getRemoteAddr();
+    }
+}
+

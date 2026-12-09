@@ -25,9 +25,11 @@ public class TransferController {
 
     /**
      * Executes a money transfer between two accounts.
+     * Rate-limited to 10 requests per minute per user to prevent velocity abuse.
      * Requires the `Idempotency-Key` HTTP header.
      * POST /api/v1/transfers
      */
+    @com.mint.ratelimit.RateLimited(keyPrefix = "transfer", limit = 10, windowSeconds = 60)
     @PostMapping
     public ResponseEntity<TransferResponse> executeTransfer(
             @AuthenticationPrincipal String email,

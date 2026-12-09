@@ -17,6 +17,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -43,6 +45,12 @@ class TransferServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private IdempotencyService idempotencyService;
+
+    @Mock
+    private com.mint.account.AccountCacheService accountCacheService;
+
     @InjectMocks
     private TransferService transferService;
 
@@ -61,6 +69,9 @@ class TransferServiceTest {
         destAccount = new Account(UUID.randomUUID(), bob.getId(), "Bob Smith", "INR", new BigDecimal("200.0000"));
 
         idempotencyKey = UUID.randomUUID();
+
+        lenient().when(idempotencyService.acquireLock(any(), any())).thenReturn(true);
+        lenient().when(idempotencyService.getCachedResponse(any())).thenReturn(Optional.empty());
     }
 
     @Test
@@ -223,5 +234,122 @@ class TransferServiceTest {
         assertThatThrownBy(() -> transferService.executeTransfer(bob.getEmail(), idempotencyKey, request))
                 .isInstanceOf(UnauthorizedAccountAccessException.class)
                 .hasMessageContaining("do not have permission to debit");
+    }
+
+    @Test
+    void executeTransfer_whenResponseCachedInRedis_shouldReturnCachedImmediately() {
+        com.mint.transfer.dto.TransferResponse cached = new com.mint.transfer.dto.TransferResponse(
+                UUID.randomUUID(),
+                idempotencyKey,
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR",
+                TransferStatus.COMPLETED,
+                null,
+                java.time.Instant.now(),
+                java.time.Instant.now()
+        );
+
+        when(idempotencyService.getCachedResponse(idempotencyKey)).thenReturn(Optional.of(cached));
+
+        TransferRequest request = new TransferRequest(
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR"
+        );
+
+        com.mint.transfer.dto.TransferResponse response = transferService.executeTransfer(alice.getEmail(), idempotencyKey, request);
+
+        assertThat(response).isNotNull();
+        assertThat(response.getIdempotencyKey()).isEqualTo(idempotencyKey);
+        // Verify database locks and queries were completely bypassed
+        verifyNoInteractions(accountRepository);
+        verify(transferRepository, never()).save(any());
+    }
+
+    @Test
+    void executeTransfer_whenLockAcquisitionFails_shouldThrowConcurrentRequestException() {
+        when(idempotencyService.acquireLock(eq(idempotencyKey), any())).thenReturn(false);
+
+        TransferRequest request = new TransferRequest(
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR"
+        );
+
+        assertThatThrownBy(() -> transferService.executeTransfer(alice.getEmail(), idempotencyKey, request))
+                .isInstanceOf(com.mint.common.exception.ConcurrentRequestException.class)
+                .hasMessageContaining("currently in progress");
+    }
+
+    @Test
+    void executeTransfer_whenTransactionSynchronizationActive_shouldUpdateRedisOnlyAfterCommit() {
+        when(transferRepository.findByIdempotencyKey(idempotencyKey)).thenReturn(Optional.empty());
+        when(userRepository.findByEmail(alice.getEmail())).thenReturn(Optional.of(alice));
+        when(accountRepository.findByIdForUpdate(sourceAccount.getId())).thenReturn(Optional.of(sourceAccount));
+        when(accountRepository.findByIdForUpdate(destAccount.getId())).thenReturn(Optional.of(destAccount));
+        when(transferRepository.save(any(Transfer.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransferRequest request = new TransferRequest(
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR"
+        );
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            transferService.executeTransfer(alice.getEmail(), idempotencyKey, request);
+
+            // Before DB commit: Redis result cache and account cache eviction must NOT have run yet
+            verify(idempotencyService, never()).cacheResponseAndReleaseLock(any(), any(), any());
+            verify(accountCacheService, never()).evictAll(any());
+
+            // Simulate PostgreSQL commit
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+                sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+            }
+
+            verify(idempotencyService, times(1)).cacheResponseAndReleaseLock(eq(idempotencyKey), any(), any());
+            verify(accountCacheService, times(1)).evictAll(List.of(sourceAccount.getId(), destAccount.getId()));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void executeTransfer_whenTransactionRollsBackAtCommit_shouldReleaseLockWithoutCaching() {
+        when(transferRepository.findByIdempotencyKey(idempotencyKey)).thenReturn(Optional.empty());
+        when(userRepository.findByEmail(alice.getEmail())).thenReturn(Optional.of(alice));
+        when(accountRepository.findByIdForUpdate(sourceAccount.getId())).thenReturn(Optional.of(sourceAccount));
+        when(accountRepository.findByIdForUpdate(destAccount.getId())).thenReturn(Optional.of(destAccount));
+        when(transferRepository.save(any(Transfer.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransferRequest request = new TransferRequest(
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR"
+        );
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            transferService.executeTransfer(alice.getEmail(), idempotencyKey, request);
+
+            // Simulate PostgreSQL rollback at commit time (afterCommit is NOT called)
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+
+            verify(idempotencyService, never()).cacheResponseAndReleaseLock(any(), any(), any());
+            verify(accountCacheService, never()).evictAll(any());
+            verify(idempotencyService, times(1)).releaseLock(idempotencyKey);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 }

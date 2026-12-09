@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -47,6 +48,18 @@ class AuthControllerTest {
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
+
+    @MockBean
+    private TokenBlacklistService tokenBlacklistService;
+
+    @MockBean
+    private com.mint.ratelimit.RateLimiterService rateLimiterService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        when(rateLimiterService.checkRateLimit(any(), anyInt(), anyInt()))
+                .thenReturn(new com.mint.ratelimit.RateLimiterService.RateLimitResult(true, 1, 9, 60, 10));
+    }
 
     @Test
     @DisplayName("POST /api/v1/auth/register returns 201 Created on valid input")
@@ -107,5 +120,15 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").value("mock-access-token"))
                 .andExpect(jsonPath("$.tokenType").value("Bearer"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/logout revokes access token and returns 204 No Content")
+    void shouldLogoutSuccessfully() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer sample-jwt-token"))
+                .andExpect(status().isNoContent());
+
+        org.mockito.Mockito.verify(authService).logout("Bearer sample-jwt-token");
     }
 }

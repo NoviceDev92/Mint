@@ -34,6 +34,9 @@ class AccountServiceTest {
     @Mock
     private LedgerEntryRepository ledgerEntryRepository;
 
+    @Mock
+    private AccountCacheService accountCacheService;
+
     @InjectMocks
     private AccountService accountService;
 

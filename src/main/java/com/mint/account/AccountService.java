@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -26,13 +27,16 @@ public class AccountService {
     private final AccountRepository accountRepository;
     private final UserRepository userRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
+    private final AccountCacheService accountCacheService;
 
     public AccountService(AccountRepository accountRepository,
                           UserRepository userRepository,
-                          LedgerEntryRepository ledgerEntryRepository) {
+                          LedgerEntryRepository ledgerEntryRepository,
+                          AccountCacheService accountCacheService) {
         this.accountRepository = accountRepository;
         this.userRepository = userRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
+        this.accountCacheService = accountCacheService;
     }
 
     /**
@@ -60,16 +64,40 @@ public class AccountService {
     }
 
     /**
-     * Retrieves account details by ID, validating that the caller owns the account.
+     * Retrieves account details by ID using Redis read-through caching.
+     * Validates that the caller owns the account.
      */
     @Transactional(readOnly = true)
     public AccountResponse getAccountById(UUID accountId, String userEmail) {
+        User user = userRepository.findByEmail(userEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userEmail));
+
+        // 1. Try Redis cache-aside first
+        Optional<AccountResponse> cached = accountCacheService.getCachedAccount(accountId);
+        if (cached.isPresent()) {
+            AccountResponse response = cached.get();
+            if (!response.getUserId().equals(user.getId()) && !"ROLE_ADMIN".equals(user.getRole())) {
+                throw new UnauthorizedAccountAccessException("You do not have permission to view or manage this account");
+            }
+            return response;
+        }
+
+        // 2. Cache miss: load from PostgreSQL
         Account account = accountRepository.findById(accountId)
                 .orElseThrow(() -> new ResourceNotFoundException("Account not found with ID: " + accountId));
 
         validateOwnership(account, userEmail);
 
-        return AccountResponse.fromEntity(account);
+        AccountResponse response = AccountResponse.fromEntity(account);
+        accountCacheService.cacheAccount(response);
+        return response;
+    }
+
+    /**
+     * Evicts cached balances for accounts after balance mutations.
+     */
+    public void evictAccountsCache(List<UUID> accountIds) {
+        accountCacheService.evictAll(accountIds);
     }
 
     /**
