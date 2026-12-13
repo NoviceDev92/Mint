@@ -16,13 +16,13 @@
 
 ### Core Engineering Principles
 
-* **Double-Entry Bookkeeping:** Every monetary transfer generates exactly two paired, immutable ledger entries: one `DEBIT` and one `CREDIT`. Across the entire ledger, the net sum of all entries is always zero ($\sum \Delta = 0$).
-* **Exact Financial Precision:** Uses PostgreSQL `NUMERIC(19,4)` and Java `BigDecimal` throughout the domain to prevent floating-point rounding errors inherent to standard IEEE 754 representations.
+* **Double-Entry Bookkeeping:** Every monetary transfer generates exactly two paired, immutable ledger entries: one `DEBIT` and one `CREDIT` ($\sum \Delta = 0$). Every account tracks `opening_balance`, maintaining the invariant `balance = opening_balance + credits - debits`, backed by database `CHECK (balance >= 0)` and `CHECK (amount > 0)` constraints.
+* **Exact Financial Precision:** Uses PostgreSQL `NUMERIC(19,4)` and Java `BigDecimal` throughout the domain with `@Digits(integer = 15, fraction = 4)` input validation to eliminate floating-point and over-precision rounding drift.
 * **Deterministic Concurrency & Deadlock Prevention:** Prevents balance corruption from concurrent transfers using PostgreSQL pessimistic row-level write locks (`SELECT ... FOR UPDATE`). Deadlocks from simultaneous cross-transfers ($A \to B$ and $B \to A$) are mathematically prevented by enforcing strict lexical sorting on account UUIDs prior to lock acquisition.
-* **Guaranteed Idempotency:** Endpoints accept an `Idempotency-Key` HTTP header backed by a two-tier mechanism: Redis distributed mutex (`SETNX`) to reject in-flight duplicates with `409 Conflict`, plus RAM result caching for <1ms retries, backed by PostgreSQL unique constraints.
-* **Distributed Rate Limiting:** Enforces sliding-window rate limits via atomic Redis Lua scripts on auth (`POST /login`: 5 req/min) and money movement (`POST /transfers`: 10 req/min), returning standard `429 Too Many Requests` with RFC rate-limit headers.
-* **Read-Through Caching:** Offloads balance lookups (`GET /accounts/{id}`) to Redis with automatic cache invalidation upon transfer completion.
-* **Stateless Security with Instant Revocation:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use refresh token rotation (RFC 6819) and Redis-backed instant logout token blacklisting.
+* **Guaranteed Idempotency:** Endpoints accept an `Idempotency-Key` HTTP header backed by PostgreSQL `UNIQUE` constraints and a SHA-256 `request_hash` check (returning `409 Conflict` if a key is reused with a different payload). Redis serves `0`-SQL-query cached replays and `SETNX` in-flight locks, written strictly `AFTER_COMMIT` via `TransactionTemplate`, with graceful fail-open fallback to PostgreSQL (`REQUIRES_NEW` replay on concurrent unique-key races).
+* **Distributed Rate Limiting:** Enforces atomic fixed-window rate limits via Redis Lua scripts (`INCR` + `EXPIRE`) on auth (`POST /login`: 5 req/min) and money movement (`POST /transfers`: 10 req/min), returning `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers (toggleable via `MINT_RATE_LIMIT_ENABLED`).
+* **Read-Through Caching:** Offloads balance lookups (`GET /accounts/{id}`) to Redis with automatic `AFTER_COMMIT` cache eviction upon transfer completion.
+* **Stateless Security with Instant Revocation:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use refresh token rotation + family reuse detection (RFC 6819) and Redis-backed logout token blacklisting.
 
 ---
 
@@ -69,6 +69,8 @@ Database evolution is version-controlled through Flyway migrations in `src/main/
 * **`V1__create_users_table.sql`**: Identity management (`users`) and refresh token storage with cascading revocation.
 * **`V2__create_accounts_table.sql`**: Wallets/ledger accounts with `NUMERIC(19,4)` balances and optimistic locking versions.
 * **`V3__create_transfers_and_entries.sql`**: Transfer tracking with unique `idempotency_key` constraints and immutable double-entry `ledger_entries`.
+* **`V4__add_token_family_to_refresh_tokens.sql`**: Adds `family_id`, `used`, and `revoked` columns for RFC 6819 refresh token reuse detection.
+* **`V5__add_balance_check_and_idempotency_hash.sql`**: Adds `opening_balance`, `CHECK (balance >= 0)`, `CHECK (opening_balance >= 0)`, `CHECK (amount > 0)`, and `request_hash` on `transfers`.
 
 ---
 
@@ -216,15 +218,49 @@ curl -X GET "http://localhost:8080/api/v1/accounts/771e8400-e29b-41d4-a716-44665
 
 ## Running the Automated Test Suite
 
-Execute unit and integration tests across the domain, controllers, security filters, and ledger engine:
+Unit tests (`*Test.java` via Surefire) and Testcontainers integration tests (`*IT.java` via Failsafe against real PostgreSQL 16 and Redis 7) are separated:
 
 ```bash
-# On Windows:
-.\mvnw.cmd test
+# Unit tests (43 tests):
+.\mvnw.cmd test        # Windows
+./mvnw test            # macOS / Linux
 
-# On macOS / Linux:
-./mvnw test
+# Integration tests with Testcontainers (42 tests — requires Docker):
+.\mvnw.cmd verify      # Windows
+./mvnw verify          # macOS / Linux
 ```
+
+Integration test suites in `src/test/java/com/mint/integration/`:
+* **`LedgerInvariantsIT`**: Verifies zero-sum ledger entries and `balance = opening_balance + credits - debits`.
+* **`TransferValidationIT`**: Tests negative/zero amounts, self-transfers, unknown accounts, insufficient funds, overflow, and 5-decimal precision rejection.
+* **`DatabaseConstraintIT`**: Verifies PostgreSQL `CHECK (balance >= 0)` (`SQLSTATE 23514`) directly via SQL.
+* **`ConcurrencyIT`**: 20 iterations × 200 threads × 1,000 random/opposing/hot-account transfers with 0 deadlocks and 0 invariant drift.
+* **`IdempotencyIT`**: Replay returns original response, mismatched payload returns `409 Conflict`, and concurrent duplicate keys write once.
+* **`RedisCacheIT`**: Verifies 0 SQL queries on cached replays via `datasource-proxy`, rate limiting (`429`), and PostgreSQL fallback when Redis is flushed or paused.
+
+---
+
+## Load Testing (Gatling) & Measured Benchmark
+
+A Gatling simulation (`src/gatling/java/com/mint/load/TransferLoadSimulation.java`) + SQL invariant check (`loadtest/invariants.sql`) is included. See [`loadtest/README.md`](loadtest/README.md) for run instructions.
+
+Measured locally against PostgreSQL 16 + Redis 7 containers (1,000 accounts, 50 virtual users, 60 seconds, `MINT_RATE_LIMIT_ENABLED=false`):
+
+| Metric | Requests | Errors | p50 | p95 | p99 | Throughput |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **All requests** | 31,448 | 0 | 86 ms | 173 ms | 265 ms | 515.54 req/s |
+| **New transfers** | 28,569 | 0 | 88 ms | 177 ms | 269 ms | 468.34 req/s |
+| **Idempotent replays** | 2,879 | 0 | 3 ms | 9 ms | 17 ms | 47.20 req/s |
+
+Post-load SQL invariant check (`loadtest/invariants.sql`): `total_balance = 10000000.0000`, `total_opening_balance = 10000000.0000`, `difference = 0.0000`, `ledger_net = 0.0000`, `drifted_accounts = 0`, `negative_balances = 0`.
+
+---
+
+## Docker & CI
+
+* **Docker image:** Multi-stage `Dockerfile` builds the Spring Boot JAR on `eclipse-temurin:21-jre-alpine` (`docker build -t mint:latest .`).
+* **GitHub Actions:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `mvnw test`, `mvnw verify` (Testcontainers), and `docker build` with Maven dependency caching.
+* **React Console (`mint-ui`):** Run `cd mint-ui && npm install && npm run dev` to launch the UI on `http://localhost:5173`.
 
 ---
 
