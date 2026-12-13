@@ -1,6 +1,7 @@
 package com.mint.account.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import java.math.BigDecimal;
@@ -15,6 +16,7 @@ public class CreateAccountRequest {
     private String currency;
 
     @DecimalMin(value = "0.00", message = "Initial deposit cannot be negative")
+    @Digits(integer = 15, fraction = 4, message = "Initial deposit must fit NUMERIC(19,4): at most 15 integer and 4 decimal digits")
     private BigDecimal initialDeposit;
 
     public CreateAccountRequest() {

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mint.account.dto.AccountResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -40,6 +41,8 @@ public class AccountCacheService {
             }
         } catch (JsonProcessingException e) {
             log.warn("Failed to deserialize account cache for {}: {}", accountId, e.getMessage());
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable reading account cache for {}, falling back to PostgreSQL: {}", accountId, e.getMessage());
         }
         return Optional.empty();
     }
@@ -50,18 +53,28 @@ public class AccountCacheService {
             redisTemplate.opsForValue().set(ACCOUNT_CACHE_PREFIX + accountResponse.getId(), json, DEFAULT_TTL);
         } catch (JsonProcessingException e) {
             log.warn("Failed to serialize account cache for {}: {}", accountResponse.getId(), e.getMessage());
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable caching account {}: {}", accountResponse.getId(), e.getMessage());
         }
     }
 
     public void evict(UUID accountId) {
-        redisTemplate.delete(ACCOUNT_CACHE_PREFIX + accountId);
+        try {
+            redisTemplate.delete(ACCOUNT_CACHE_PREFIX + accountId);
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable evicting account cache for {}: {}", accountId, e.getMessage());
+        }
     }
 
     public void evictAll(List<UUID> accountIds) {
         List<String> keys = accountIds.stream()
                 .map(id -> ACCOUNT_CACHE_PREFIX + id)
                 .toList();
-        redisTemplate.delete(keys);
+        try {
+            redisTemplate.delete(keys);
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable evicting account cache for {}: {}", accountIds, e.getMessage());
+        }
     }
 }
 

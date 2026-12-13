@@ -1,5 +1,8 @@
 package com.mint.auth;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -12,6 +15,7 @@ import java.time.Duration;
 @Service
 public class TokenBlacklistService {
 
+    private static final Logger log = LoggerFactory.getLogger(TokenBlacklistService.class);
     private static final String BLACKLIST_PREFIX = "jwt:blacklist:";
     private final StringRedisTemplate redisTemplate;
 
@@ -35,8 +39,17 @@ public class TokenBlacklistService {
     /**
      * Checks if the given access token has been revoked / blacklisted.
      */
+    /**
+     * Fails open when Redis is unreachable: a revoked access token stays usable for at most its
+     * remaining lifetime (15 minutes by default) instead of every authenticated request failing.
+     */
     public boolean isBlacklisted(String token) {
-        return Boolean.TRUE.equals(redisTemplate.hasKey(BLACKLIST_PREFIX + token));
+        try {
+            return Boolean.TRUE.equals(redisTemplate.hasKey(BLACKLIST_PREFIX + token));
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable checking token blacklist, treating token as not revoked: {}", e.getMessage());
+            return false;
+        }
     }
 }
 

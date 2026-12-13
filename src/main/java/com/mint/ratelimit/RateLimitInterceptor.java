@@ -3,6 +3,7 @@ package com.mint.ratelimit;
 import com.mint.common.exception.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
@@ -18,9 +19,12 @@ import java.security.Principal;
 public class RateLimitInterceptor implements HandlerInterceptor {
 
     private final RateLimiterService rateLimiterService;
+    private final boolean enabled;
 
-    public RateLimitInterceptor(RateLimiterService rateLimiterService) {
+    public RateLimitInterceptor(RateLimiterService rateLimiterService,
+                                @Value("${mint.rate-limit.enabled:true}") boolean enabled) {
         this.rateLimiterService = rateLimiterService;
+        this.enabled = enabled;
     }
 
     @Override
@@ -29,7 +33,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             @NonNull HttpServletResponse response,
             @NonNull Object handler) {
 
-        if (!(handler instanceof HandlerMethod handlerMethod)) {
+        if (!enabled || !(handler instanceof HandlerMethod handlerMethod)) {
             return true;
         }
 

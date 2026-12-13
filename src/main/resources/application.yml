@@ -16,6 +16,7 @@ spring:
     hibernate:
       ddl-auto: validate
     show-sql: false
+    open-in-view: false
     properties:
       hibernate:
         format_sql: true
@@ -30,9 +31,13 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       timeout: 2000ms
+      connect-timeout: 2000ms
 
 # Application-specific configuration for JWT authentication
 mint:
+  rate-limit:
+    # Set MINT_RATE_LIMIT_ENABLED=false only for benchmarking; production keeps per-user limits on.
+    enabled: ${MINT_RATE_LIMIT_ENABLED:true}
   jwt:
     # A 256-bit secret key used to cryptographically sign and verify JWT tokens
     secret: ${JWT_SECRET:super-secret-jwt-key-that-is-at-least-32-bytes-long-for-mint-app}

@@ -34,6 +34,9 @@ public class Transfer {
     @Column(name = "currency", nullable = false, updatable = false, length = 10)
     private String currency;
 
+    @Column(name = "request_hash", updatable = false, length = 64)
+    private String requestHash;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 50)
     private TransferStatus status;
@@ -135,6 +138,14 @@ public class Transfer {
 
     public void setCurrency(String currency) {
         this.currency = currency;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
+    }
+
+    public void setRequestHash(String requestHash) {
+        this.requestHash = requestHash;
     }
 
     public TransferStatus getStatus() {

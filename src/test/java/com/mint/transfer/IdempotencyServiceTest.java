@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
@@ -82,7 +83,7 @@ class IdempotencyServiceTest {
                 Instant.now()
         );
 
-        idempotencyService.cacheResponseAndReleaseLock(idempotencyKey, response, Duration.ofHours(24));
+        idempotencyService.cacheResponseAndReleaseLock(idempotencyKey, "hash", response, Duration.ofHours(24));
 
         verify(valueOperations).set(eq("idempotency:result:" + idempotencyKey), anyString(), eq(Duration.ofHours(24)));
         verify(redisTemplate).delete("idempotency:lock:" + idempotencyKey);
@@ -103,14 +104,30 @@ class IdempotencyServiceTest {
                 Instant.now(),
                 Instant.now()
         );
-        String json = objectMapper.writeValueAsString(expected);
+        String json = objectMapper.writeValueAsString(new IdempotencyService.CachedResult("abc123", expected));
 
         when(valueOperations.get("idempotency:result:" + idempotencyKey)).thenReturn(json);
 
-        Optional<TransferResponse> result = idempotencyService.getCachedResponse(idempotencyKey);
+        Optional<IdempotencyService.CachedResult> result = idempotencyService.getCachedResponse(idempotencyKey);
 
         assertThat(result).isPresent();
-        assertThat(result.get().getIdempotencyKey()).isEqualTo(idempotencyKey);
-        assertThat(result.get().getAmount()).isEqualByComparingTo(new BigDecimal("500.0000"));
+        assertThat(result.get().requestHash()).isEqualTo("abc123");
+        assertThat(result.get().response().getIdempotencyKey()).isEqualTo(idempotencyKey);
+        assertThat(result.get().response().getAmount()).isEqualByComparingTo(new BigDecimal("500.0000"));
+    }
+
+    @Test
+    @DisplayName("Redis outage: reads miss, lock fails open, writes and release are swallowed")
+    void shouldFailOpenWhenRedisIsDown() {
+        RedisConnectionFailureException down = new RedisConnectionFailureException("down");
+        when(valueOperations.get(anyString())).thenThrow(down);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenThrow(down);
+        doThrow(down).when(valueOperations).set(anyString(), anyString(), any(Duration.class));
+        when(redisTemplate.delete(anyString())).thenThrow(down);
+
+        assertThat(idempotencyService.getCachedResponse(idempotencyKey)).isEmpty();
+        assertThat(idempotencyService.acquireLock(idempotencyKey, Duration.ofSeconds(30))).isTrue();
+        idempotencyService.cacheResponseAndReleaseLock(idempotencyKey, "hash", null, Duration.ofHours(24));
+        idempotencyService.releaseLock(idempotencyKey);
     }
 }

@@ -1,6 +1,7 @@
 package com.mint.transfer.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
@@ -19,6 +20,7 @@ public class TransferRequest {
 
     @NotNull(message = "Amount is required")
     @DecimalMin(value = "0.01", message = "Transfer amount must be at least 0.01")
+    @Digits(integer = 15, fraction = 4, message = "Transfer amount must fit NUMERIC(19,4): at most 15 integer and 4 decimal digits")
     private BigDecimal amount;
 
     @NotBlank(message = "Currency is required")

@@ -34,6 +34,9 @@ public class Account {
     @Column(name = "balance", nullable = false, precision = 19, scale = 4)
     private BigDecimal balance;
 
+    @Column(name = "opening_balance", nullable = false, updatable = false, precision = 19, scale = 4)
+    private BigDecimal openingBalance;
+
     @Column(name = "frozen", nullable = false)
     private boolean frozen;
 
@@ -56,6 +59,7 @@ public class Account {
         this.ownerName = ownerName;
         this.currency = currency;
         this.balance = balance != null ? balance : BigDecimal.ZERO;
+        this.openingBalance = this.balance;
         this.frozen = false;
         this.createdAt = Instant.now();
         this.updatedAt = Instant.now();
@@ -68,6 +72,9 @@ public class Account {
         }
         if (this.balance == null) {
             this.balance = BigDecimal.ZERO;
+        }
+        if (this.openingBalance == null) {
+            this.openingBalance = this.balance;
         }
         if (this.createdAt == null) {
             this.createdAt = Instant.now();
@@ -136,6 +143,10 @@ public class Account {
 
     public void setBalance(BigDecimal balance) {
         this.balance = balance;
+    }
+
+    public BigDecimal getOpeningBalance() {
+        return openingBalance;
     }
 
     public boolean isFrozen() {
