@@ -37,10 +37,16 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.data.redis.timeout=500ms",
-                "spring.data.redis.connect-timeout=500ms"
+                "spring.data.redis.connect-timeout=500ms",
+                // Fixed test-only key; production must supply its own JWT_SECRET
+                "mint.jwt.secret=integration-test-only-signing-key-0123456789abcdef",
+                // Testcontainers Redis has no password; overrides any REDIS_PASSWORD in a local .env
+                "spring.data.redis.password="
         })
 @Import(QueryCounter.class)
 public abstract class AbstractIntegrationTest {
+
+    protected static final String TEST_PASSWORD = "it-correct-horse-battery";
 
     protected static final PostgreSQLContainer<?> POSTGRES =
             new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
@@ -65,6 +71,16 @@ public abstract class AbstractIntegrationTest {
     @Autowired
     protected ObjectMapper objectMapper;
 
+    /**
+     * Use the JDK's java.net.http client. The default HttpURLConnection throws on a 401 to a POST
+     * ("cannot retry due to server authentication, in streaming mode"), and Apache HttpClient silently
+     * retries 429s after sleeping for Retry-After, which hides rate limiting from the assertions.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void useJdkHttpClient() {
+        rest.getRestTemplate().setRequestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory());
+    }
+
     @DynamicPropertySource
     static void containerProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
@@ -76,7 +92,7 @@ public abstract class AbstractIntegrationTest {
 
     protected TestUser registerUser() {
         String email = "it-" + UUID.randomUUID() + "@mint.test";
-        Map<String, Object> body = Map.of("email", email, "password", "password123", "fullName", "IT User");
+        Map<String, Object> body = Map.of("email", email, "password", TEST_PASSWORD, "fullName", "IT User");
         ResponseEntity<String> response = rest.postForEntity("/api/v1/auth/register", body, String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return new TestUser(email, json(response).get("accessToken").asText());

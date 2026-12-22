@@ -31,6 +31,9 @@ public class JwtTokenProvider {
     public JwtTokenProvider(
             @Value("${mint.jwt.secret}") String secret,
             @Value("${mint.jwt.expiration-ms:900000}") long tokenValidityInMilliseconds) {
+        // Fail fast instead of running with a guessable key: anyone who knows the signing key can mint a
+        // valid token for any user, so a missing, short or published key must stop the app from starting.
+        validateSecret(secret);
         // Convert the configured secret string into a cryptographic HMAC-SHA key
         this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.tokenValidityInMilliseconds = tokenValidityInMilliseconds;
@@ -91,6 +94,29 @@ public class JwtTokenProvider {
         Claims claims = parseClaims(token);
         long diff = claims.getExpiration().getTime() - System.currentTimeMillis();
         return Math.max(0, diff);
+    }
+
+    /**
+     * Keys that were once committed to this public repository. They are compromised forever, so the app
+     * refuses to sign with them even though they are long enough.
+     */
+    private static final java.util.Set<String> KNOWN_PUBLISHED_SECRETS = java.util.Set.of(
+            "super-secret-jwt-key-that-is-at-least-32-bytes-long-for-mint-app"
+    );
+
+    static void validateSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException(
+                    "JWT_SECRET is not set. Generate one with: openssl rand -base64 48");
+        }
+        if (secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException(
+                    "JWT_SECRET must be at least 32 bytes (256 bits) for HMAC-SHA256");
+        }
+        if (KNOWN_PUBLISHED_SECRETS.contains(secret)) {
+            throw new IllegalStateException(
+                    "JWT_SECRET is a value that was published in this repository. Generate a new one with: openssl rand -base64 48");
+        }
     }
 
     public long getTokenValidityInMilliseconds() {

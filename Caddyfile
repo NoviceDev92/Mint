@@ -1,0 +1,27 @@
+# Caddy terminates TLS in front of the Mint API.
+#
+# For "localhost" Caddy issues the certificate from its own local certificate authority (no internet
+# needed). For a real domain, replace "localhost" with the domain and Caddy fetches a Let's Encrypt
+# certificate automatically. HTTP on :80 is redirected to HTTPS automatically.
+
+localhost {
+	encode gzip
+
+	header {
+		# Tell browsers to use HTTPS only for the next year, so an attacker on the network cannot
+		# downgrade a later visit to plain HTTP (SSL stripping)
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Do not advertise the server software
+		-Server
+	}
+
+	# Caddy does not trust X-Forwarded-For from clients by default: it replaces the header with the
+	# real client address. That is what makes MINT_TRUST_FORWARDED_FOR=true safe on the app.
+	reverse_proxy app:8080
+}
+
+# DEMO ONLY: plain HTTP on 127.0.0.1:8081, so you can capture the same request with and without TLS
+# in Wireshark (docs/security/https-and-wireshark.md). Never expose this port.
+http://:8081 {
+	reverse_proxy app:8080
+}

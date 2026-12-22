@@ -17,8 +17,9 @@ public class RefreshToken {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "token", nullable = false, unique = true)
-    private String token;
+    /** SHA-256 hex of the token; the token itself is never stored (see RefreshTokenCodec). */
+    @Column(name = "token_hash", nullable = false, unique = true)
+    private String tokenHash;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)
@@ -42,9 +43,9 @@ public class RefreshToken {
     public RefreshToken() {
     }
 
-    public RefreshToken(UUID id, String token, User user, Instant expiresAt, UUID familyId) {
+    public RefreshToken(UUID id, String tokenHash, User user, Instant expiresAt, UUID familyId) {
         this.id = id;
-        this.token = token;
+        this.tokenHash = tokenHash;
         this.user = user;
         this.expiresAt = expiresAt;
         this.familyId = familyId;
@@ -53,8 +54,8 @@ public class RefreshToken {
         this.createdAt = Instant.now();
     }
 
-    public RefreshToken(UUID id, String token, User user, Instant expiresAt) {
-        this(id, token, user, expiresAt, UUID.randomUUID());
+    public RefreshToken(UUID id, String tokenHash, User user, Instant expiresAt) {
+        this(id, tokenHash, user, expiresAt, UUID.randomUUID());
     }
 
     @PrePersist
@@ -85,12 +86,12 @@ public class RefreshToken {
         this.id = id;
     }
 
-    public String getToken() {
-        return token;
+    public String getTokenHash() {
+        return tokenHash;
     }
 
-    public void setToken(String token) {
-        this.token = token;
+    public void setTokenHash(String tokenHash) {
+        this.tokenHash = tokenHash;
     }
 
     public User getUser() {

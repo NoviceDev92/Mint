@@ -37,6 +37,9 @@ class AccountServiceTest {
     @Mock
     private AccountCacheService accountCacheService;
 
+    @Mock
+    private com.mint.common.SecurityAuditLog auditLog;
+
     @InjectMocks
     private AccountService accountService;
 
@@ -85,5 +88,18 @@ class AccountServiceTest {
         assertThatThrownBy(() -> accountService.getAccountById(aliceAccount.getId(), bob.getEmail()))
                 .isInstanceOf(UnauthorizedAccountAccessException.class)
                 .hasMessageContaining("do not have permission");
+    }
+
+    @Test
+    void getAccountById_whenAdminReadsOtherAccount_shouldAllowAndAudit() {
+        User admin = new User(UUID.randomUUID(), "admin@mint.internal", "hashed", "Support Admin", "ROLE_ADMIN");
+        when(userRepository.findByEmail(admin.getEmail())).thenReturn(Optional.of(admin));
+        when(accountCacheService.getCachedAccount(aliceAccount.getId())).thenReturn(Optional.empty());
+        when(accountRepository.findById(aliceAccount.getId())).thenReturn(Optional.of(aliceAccount));
+
+        AccountResponse response = accountService.getAccountById(aliceAccount.getId(), admin.getEmail());
+
+        assertThat(response.getId()).isEqualTo(aliceAccount.getId());
+        org.mockito.Mockito.verify(auditLog).event(org.mockito.ArgumentMatchers.eq("ADMIN_CROSS_ACCOUNT_READ"), any());
     }
 }

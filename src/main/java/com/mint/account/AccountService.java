@@ -1,5 +1,6 @@
 package com.mint.account;
 
+import com.mint.common.SecurityAuditLog;
 import com.mint.account.dto.AccountResponse;
 import com.mint.account.dto.CreateAccountRequest;
 import com.mint.auth.User;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -29,10 +31,14 @@ public class AccountService {
     private final LedgerEntryRepository ledgerEntryRepository;
     private final AccountCacheService accountCacheService;
 
+    private final SecurityAuditLog auditLog;
+
     public AccountService(AccountRepository accountRepository,
                           UserRepository userRepository,
                           LedgerEntryRepository ledgerEntryRepository,
-                          AccountCacheService accountCacheService) {
+                          AccountCacheService accountCacheService,
+                          SecurityAuditLog auditLog) {
+        this.auditLog = auditLog;
         this.accountRepository = accountRepository;
         this.userRepository = userRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
@@ -76,9 +82,7 @@ public class AccountService {
         Optional<AccountResponse> cached = accountCacheService.getCachedAccount(accountId);
         if (cached.isPresent()) {
             AccountResponse response = cached.get();
-            if (!response.getUserId().equals(user.getId()) && !"ROLE_ADMIN".equals(user.getRole())) {
-                throw new UnauthorizedAccountAccessException("You do not have permission to view or manage this account");
-            }
+            authorizeRead(response.getUserId(), user, accountId);
             return response;
         }
 
@@ -132,8 +136,22 @@ public class AccountService {
         User user = userRepository.findByEmail(userEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userEmail));
 
-        if (!account.getUserId().equals(user.getId()) && !"ROLE_ADMIN".equals(user.getRole())) {
+        authorizeRead(account.getUserId(), user, account.getId());
+    }
+
+    /**
+     * Read access: the owner, or an admin doing support work. Admin reads of someone else's account are
+     * written to the security audit log so they can be reviewed. (Moving money is owner-only; see
+     * TransferService.)
+     */
+    private void authorizeRead(UUID ownerId, User user, UUID accountId) {
+        if (ownerId.equals(user.getId())) {
+            return;
+        }
+        if (!"ROLE_ADMIN".equals(user.getRole())) {
             throw new UnauthorizedAccountAccessException("You do not have permission to view or manage this account");
         }
+        auditLog.event("ADMIN_CROSS_ACCOUNT_READ", Map.of(
+                "adminId", user.getId(), "resource", "account", "accountId", accountId));
     }
 }

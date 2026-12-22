@@ -43,13 +43,17 @@ public class TransferService {
     private final TransactionTemplate writeTransaction;
     private final TransactionTemplate replayTransaction;
 
+    private final com.mint.common.SecurityAuditLog auditLog;
+
     public TransferService(AccountRepository accountRepository,
                            TransferRepository transferRepository,
                            LedgerEntryRepository ledgerEntryRepository,
                            UserRepository userRepository,
                            IdempotencyService idempotencyService,
                            com.mint.account.AccountCacheService accountCacheService,
-                           PlatformTransactionManager transactionManager) {
+                           PlatformTransactionManager transactionManager,
+                           com.mint.common.SecurityAuditLog auditLog) {
+        this.auditLog = auditLog;
         this.accountRepository = accountRepository;
         this.transferRepository = transferRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
@@ -138,7 +142,10 @@ public class TransferService {
         Account sourceAccount = firstAccount.getId().equals(sourceId) ? firstAccount : secondAccount;
         Account destinationAccount = firstAccount.getId().equals(destId) ? firstAccount : secondAccount;
 
-        if (!sourceAccount.getUserId().equals(user.getId()) && !"ROLE_ADMIN".equals(user.getRole())) {
+        // Least privilege: only the owner can move money out of an account. Admins are deliberately NOT
+        // exempt. A support role needs to read accounts, not spend from them, and a stolen admin token
+        // must not be able to drain every account in the system.
+        if (!sourceAccount.getUserId().equals(user.getId())) {
             throw new UnauthorizedAccountAccessException("You do not have permission to debit from account: " + sourceId);
         }
 
@@ -222,8 +229,13 @@ public class TransferService {
         boolean isParticipant = (source != null && source.getUserId().equals(user.getId())) ||
                                 (dest != null && dest.getUserId().equals(user.getId()));
 
-        if (!isParticipant && !"ROLE_ADMIN".equals(user.getRole())) {
-            throw new UnauthorizedAccountAccessException("You do not have permission to view this transfer");
+        if (!isParticipant) {
+            if (!"ROLE_ADMIN".equals(user.getRole())) {
+                throw new UnauthorizedAccountAccessException("You do not have permission to view this transfer");
+            }
+            // Admins may read any transfer for support, and every such read leaves an audit trail
+            auditLog.event("ADMIN_CROSS_ACCOUNT_READ", java.util.Map.of(
+                    "adminId", user.getId(), "resource", "transfer", "transferId", transferId));
         }
 
         return TransferResponse.fromEntity(transfer);

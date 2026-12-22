@@ -46,7 +46,7 @@ final class Seeder {
     private static SeededUser seedUser(String baseUrl, int accountsPerUser, String openingBalance) throws Exception {
         String email = "load-" + UUID.randomUUID() + "@mint.test";
         JsonNode auth = post(baseUrl + "/api/v1/auth/register", null,
-                "{\"email\":\"" + email + "\",\"password\":\"password123\",\"fullName\":\"Load User\"}");
+                "{\"email\":\"" + email + "\",\"password\":\"load-correct-horse-battery\",\"fullName\":\"Load User\"}");
         String token = auth.get("accessToken").asText();
         List<String> accounts = new ArrayList<>();
         for (int i = 0; i < accountsPerUser; i++) {

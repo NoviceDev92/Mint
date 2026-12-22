@@ -42,4 +42,32 @@ class JwtTokenProviderTest {
     void shouldRejectInvalidToken() {
         assertFalse(jwtTokenProvider.validateToken("invalid.token.string"));
     }
+
+    @Test
+    @DisplayName("Refuses to start with a missing, short, or previously published signing key")
+    void rejectsUnsafeSecrets() {
+        assertThrows(IllegalStateException.class, () -> new JwtTokenProvider("", validityMs));
+        assertThrows(IllegalStateException.class, () -> new JwtTokenProvider("too-short-key", validityMs));
+        assertThrows(IllegalStateException.class, () -> new JwtTokenProvider(
+                "super-secret-jwt-key-that-is-at-least-32-bytes-long-for-mint-app", validityMs));
+    }
+
+    @Test
+    @DisplayName("A token signed with a different key, or tampered with, is rejected")
+    void rejectsForgedAndTamperedTokens() {
+        JwtTokenProvider attacker = new JwtTokenProvider("attacker-controlled-key-that-is-32-bytes-or-more", validityMs);
+        String forged = attacker.generateAccessToken(UUID.randomUUID(), "victim@example.com", "ROLE_ADMIN");
+        assertFalse(jwtTokenProvider.validateToken(forged));
+
+        String token = jwtTokenProvider.generateAccessToken(UUID.randomUUID(), "me@example.com", "ROLE_USER");
+        String[] parts = token.split("\\.");
+        String evilPayload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                "{\"sub\":\"victim@example.com\",\"role\":\"ROLE_ADMIN\",\"exp\":4102444800}".getBytes());
+        assertFalse(jwtTokenProvider.validateToken(parts[0] + "." + evilPayload + "." + parts[2]));
+
+        // alg=none: header says "no signature", signature part empty
+        String noneHeader = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                "{\"alg\":\"none\"}".getBytes());
+        assertFalse(jwtTokenProvider.validateToken(noneHeader + "." + evilPayload + "."));
+    }
 }

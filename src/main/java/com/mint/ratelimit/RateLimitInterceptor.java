@@ -1,5 +1,6 @@
 package com.mint.ratelimit;
 
+import com.mint.common.ClientIpResolver;
 import com.mint.common.exception.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -19,11 +20,14 @@ import java.security.Principal;
 public class RateLimitInterceptor implements HandlerInterceptor {
 
     private final RateLimiterService rateLimiterService;
+    private final ClientIpResolver clientIpResolver;
     private final boolean enabled;
 
     public RateLimitInterceptor(RateLimiterService rateLimiterService,
+                                ClientIpResolver clientIpResolver,
                                 @Value("${mint.rate-limit.enabled:true}") boolean enabled) {
         this.rateLimiterService = rateLimiterService;
+        this.clientIpResolver = clientIpResolver;
         this.enabled = enabled;
     }
 
@@ -42,11 +46,14 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        // Identify client: authenticated user email, or fallback to client IP
+        // Identify client: authenticated user email, or fallback to client IP.
+        // The IP comes from ClientIpResolver, which ignores the client-controlled X-Forwarded-For header
+        // unless we are behind our own proxy. Trusting it blindly let an attacker send a new fake IP on
+        // every login attempt and never hit the limit.
         Principal principal = request.getUserPrincipal();
         String identifier = principal != null && principal.getName() != null
                 ? principal.getName()
-                : getClientIp(request);
+                : clientIpResolver.resolve(request);
 
         String prefix = !rateLimited.keyPrefix().isEmpty()
                 ? rateLimited.keyPrefix()
@@ -72,14 +79,6 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         }
 
         return true;
-    }
-
-    private String getClientIp(HttpServletRequest request) {
-        String xForwardedFor = request.getHeader("X-Forwarded-For");
-        if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-            return xForwardedFor.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
     }
 }
 

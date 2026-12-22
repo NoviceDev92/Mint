@@ -5,6 +5,11 @@ spring:
   application:
     name: mint
 
+  # Local runs (./mvnw spring-boot:run) read secrets from .env in the project root, which is gitignored.
+  # In Docker the same values come from real environment variables instead.
+  config:
+    import: optional:file:.env[.properties]
+
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:mint}?options=-c%20timezone=UTC
     username: ${DB_USER:mint}
@@ -30,6 +35,8 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      # Empty means no AUTH (Testcontainers). docker-compose sets one; Redis must never be open unauthenticated.
+      password: ${REDIS_PASSWORD:}
       timeout: 2000ms
       connect-timeout: 2000ms
 
@@ -38,9 +45,23 @@ mint:
   rate-limit:
     # Set MINT_RATE_LIMIT_ENABLED=false only for benchmarking; production keeps per-user limits on.
     enabled: ${MINT_RATE_LIMIT_ENABLED:true}
+  login:
+    # Per-email lockout: this many failures inside the window locks that email for lock-seconds
+    max-failures: ${MINT_LOGIN_MAX_FAILURES:5}
+    failure-window-seconds: ${MINT_LOGIN_FAILURE_WINDOW_SECONDS:900}
+    lock-seconds: ${MINT_LOGIN_LOCK_SECONDS:900}
+  security:
+    # Only true behind our own reverse proxy (Caddy), which overwrites X-Forwarded-For.
+    # Directly exposed, the header is attacker-controlled and must be ignored.
+    trust-forwarded-for: ${MINT_TRUST_FORWARDED_FOR:false}
+  cors:
+    # Comma-separated browser origins allowed to call the API
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   jwt:
-    # A 256-bit secret key used to cryptographically sign and verify JWT tokens
-    secret: ${JWT_SECRET:super-secret-jwt-key-that-is-at-least-32-bytes-long-for-mint-app}
+    # HMAC-SHA256 signing key, at least 32 bytes. No default on purpose: the app refuses to start without
+    # one, because a key committed to the repo lets anyone forge a token for any user.
+    # Generate with: openssl rand -base64 48
+    secret: ${JWT_SECRET:}
     # Access token lifespan: 15 minutes (900,000 ms)
     expiration-ms: ${JWT_EXPIRATION_MS:900000}
     # Refresh token lifespan: 7 days (604,800,000 ms)

@@ -16,14 +16,9 @@ import java.util.UUID;
 public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID> {
 
     /**
-     * Looks up a refresh token record by its token string.
+     * Looks up a refresh token record by the SHA-256 hash of the token the client presented.
      */
-    Optional<RefreshToken> findByToken(String token);
-
-    /**
-     * Deletes a refresh token record (e.g. during logout).
-     */
-    void deleteByToken(String token);
+    Optional<RefreshToken> findByTokenHash(String tokenHash);
 
     /**
      * Deletes all refresh tokens for a specific user.
