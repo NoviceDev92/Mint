@@ -1,5 +1,10 @@
 package com.mint.common;
 
+import com.mint.common.exception.UnauthorizedAccountAccessException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.security.Principal;
+import java.util.Map;
 import com.mint.common.exception.ApiException;
 import com.mint.common.exception.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,6 +30,14 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final SecurityAuditLog auditLog;
+
+    public GlobalExceptionHandler(SecurityAuditLog auditLog) {
+        this.auditLog = auditLog;
+    }
+
     /**
      * Handles our custom business exceptions (e.g. InvalidCredentialsException, UserAlreadyExistsException).
      */
@@ -44,6 +57,15 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(ApiException ex, HttpServletRequest request) {
+        if (ex instanceof UnauthorizedAccountAccessException) {
+            // Someone authenticated asked for a resource that is not theirs: the signature of an
+            // IDOR / BOLA probe (changing an ID in the URL). Worth a trail even though it was blocked.
+            Principal principal = request.getUserPrincipal();
+            auditLog.event("ACCESS_DENIED", Map.of(
+                    "user", principal != null ? principal.getName() : "anonymous",
+                    "method", request.getMethod(),
+                    "path", request.getRequestURI()));
+        }
         ErrorResponse response = new ErrorResponse(
                 ex.getStatus().value(),
                 ex.getStatus().getReasonPhrase(),
@@ -137,13 +159,46 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>(response, HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    /**
+     * Wrong HTTP method (405) and unknown paths (404). Without these the catch-all below turned both
+     * into 500s, which OWASP ZAP flagged as application error disclosure.
+     */
+    @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleMethodNotAllowed(
+            org.springframework.web.HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
+        ErrorResponse response = new ErrorResponse(
+                HttpStatus.METHOD_NOT_ALLOWED.value(),
+                HttpStatus.METHOD_NOT_ALLOWED.getReasonPhrase(),
+                "METHOD_NOT_ALLOWED",
+                "Method " + ex.getMethod() + " is not supported for this endpoint",
+                request.getRequestURI()
+        );
+        return new ResponseEntity<>(response, HttpStatus.METHOD_NOT_ALLOWED);
+    }
+
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNoResource(
+            org.springframework.web.servlet.resource.NoResourceFoundException ex, HttpServletRequest request) {
+        ErrorResponse response = new ErrorResponse(
+                HttpStatus.NOT_FOUND.value(),
+                HttpStatus.NOT_FOUND.getReasonPhrase(),
+                "NOT_FOUND",
+                "No endpoint at this path",
+                request.getRequestURI()
+        );
+        return new ResponseEntity<>(response, HttpStatus.NOT_FOUND);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneralException(Exception ex, HttpServletRequest request) {
+        // Full detail goes to the server log only. Raw exception messages can reveal SQL, class names,
+        // file paths or library versions, which help an attacker map the system (CWE-209).
+        log.error("Unhandled exception on {} {}", request.getMethod(), request.getRequestURI(), ex);
         ErrorResponse response = new ErrorResponse(
                 HttpStatus.INTERNAL_SERVER_ERROR.value(),
                 HttpStatus.INTERNAL_SERVER_ERROR.getReasonPhrase(),
                 "INTERNAL_SERVER_ERROR",
-                ex.getMessage() != null ? ex.getMessage() : "An unexpected error occurred",
+                "An unexpected error occurred",
                 request.getRequestURI()
         );
         return new ResponseEntity<>(response, HttpStatus.INTERNAL_SERVER_ERROR);

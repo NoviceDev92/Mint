@@ -2,6 +2,7 @@ package com.mint.auth;
 
 import com.mint.auth.dto.AuthResponse;
 import com.mint.auth.dto.LoginRequest;
+import com.mint.auth.dto.LogoutRequest;
 import com.mint.auth.dto.RefreshTokenRequest;
 import com.mint.auth.dto.RegisterRequest;
 import com.mint.auth.dto.UserResponse;
@@ -70,12 +71,14 @@ public class AuthController {
     }
 
     /**
-     * Revokes the current access token immediately via Redis blacklist.
-     * POST /api/v1/auth/logout
+     * Revokes the current access token immediately via Redis blacklist, and, when the body carries the
+     * refresh token, revokes that session's refresh tokens as well.
+     * POST /api/v1/auth/logout   body (optional): {"refreshToken": "..."}
      */
     @PostMapping("/logout")
-    public ResponseEntity<Void> logout(@RequestHeader(value = "Authorization", required = false) String authHeader) {
-        authService.logout(authHeader);
+    public ResponseEntity<Void> logout(@RequestHeader(value = "Authorization", required = false) String authHeader,
+                                       @RequestBody(required = false) LogoutRequest request) {
+        authService.logout(authHeader, request != null ? request.getRefreshToken() : null);
         return ResponseEntity.noContent().build();
     }
 

@@ -56,6 +56,9 @@ class TransferServiceTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    @Mock
+    private com.mint.common.SecurityAuditLog auditLog;
+
     @InjectMocks
     private TransferService transferService;
 
@@ -382,5 +385,27 @@ class TransferServiceTest {
         verify(idempotencyService, never()).cacheResponseAndReleaseLock(any(), any(), any(), any());
         verify(accountCacheService, never()).evictAll(any());
         verify(idempotencyService, times(1)).releaseLock(idempotencyKey);
+    }
+
+    @Test
+    void executeTransfer_whenAdminDebitsSomeoneElsesAccount_shouldThrowForbidden() {
+        // Least privilege: ROLE_ADMIN can read other accounts but cannot spend from them
+        User admin = new User(UUID.randomUUID(), "admin@mint.internal", "hashed", "Support Admin", "ROLE_ADMIN");
+        when(transferRepository.findByIdempotencyKey(idempotencyKey)).thenReturn(Optional.empty());
+        when(userRepository.findByEmail(admin.getEmail())).thenReturn(Optional.of(admin));
+        when(accountRepository.findByIdForUpdate(sourceAccount.getId())).thenReturn(Optional.of(sourceAccount));
+        when(accountRepository.findByIdForUpdate(destAccount.getId())).thenReturn(Optional.of(destAccount));
+
+        TransferRequest request = new TransferRequest(
+                sourceAccount.getId(),
+                destAccount.getId(),
+                new BigDecimal("100.0000"),
+                "INR"
+        );
+
+        assertThatThrownBy(() -> transferService.executeTransfer(admin.getEmail(), idempotencyKey, request))
+                .isInstanceOf(UnauthorizedAccountAccessException.class)
+                .hasMessageContaining("do not have permission to debit");
+        verify(ledgerEntryRepository, never()).save(any());
     }
 }

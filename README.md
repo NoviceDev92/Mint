@@ -1,7 +1,7 @@
 # Mint
 
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://adoptium.net/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.4-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.13-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org/)
 [![Flyway](https://img.shields.io/badge/Flyway-Migrations-red.svg)](https://flywaydb.org/)
 [![Build](https://img.shields.io/badge/Build-Passing-success.svg)]()
@@ -22,7 +22,8 @@
 * **Guaranteed Idempotency:** Endpoints accept an `Idempotency-Key` HTTP header backed by PostgreSQL `UNIQUE` constraints and a SHA-256 `request_hash` check (returning `409 Conflict` if a key is reused with a different payload). Redis serves `0`-SQL-query cached replays and `SETNX` in-flight locks, written strictly `AFTER_COMMIT` via `TransactionTemplate`, with graceful fail-open fallback to PostgreSQL (`REQUIRES_NEW` replay on concurrent unique-key races).
 * **Distributed Rate Limiting:** Enforces atomic fixed-window rate limits via Redis Lua scripts (`INCR` + `EXPIRE`) on auth (`POST /login`: 5 req/min) and money movement (`POST /transfers`: 10 req/min), returning `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers (toggleable via `MINT_RATE_LIMIT_ENABLED`).
 * **Read-Through Caching:** Offloads balance lookups (`GET /accounts/{id}`) to Redis with automatic `AFTER_COMMIT` cache eviction upon transfer completion.
-* **Stateless Security with Instant Revocation:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use refresh token rotation + family reuse detection (RFC 6819) and Redis-backed logout token blacklisting.
+* **Stateless Security with Instant Revocation:** Built with Spring Security and JJWT. Uses short-lived (15-minute) cryptographic access tokens paired with single-use refresh token rotation + family reuse detection (RFC 6819), refresh tokens stored only as SHA-256 hashes, and logout that revokes both tokens.
+* **Attacker-Tested Security:** Threat model, OWASP API Top 10 mapping, per-account lockout, spoof-proof IP rate limiting, owner-only debits (admins included), restricted CORS, HTTPS via Caddy, a security audit log, CodeQL + Dependabot, and an attack script (`tools/attack/mint_attack.py`). See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -83,7 +84,7 @@ Database evolution is version-controlled through Flyway migrations in `src/main/
 | `POST` | `/api/v1/auth/register` | Register new user account with BCrypt password hashing | No |
 | `POST` | `/api/v1/auth/login` | Authenticate credentials and receive Access + Refresh tokens | No |
 | `POST` | `/api/v1/auth/refresh` | Rotate expired Access Token using valid Refresh Token | No |
-| `POST` | `/api/v1/auth/logout` | Revoke current Access Token immediately via Redis blacklist | Bearer JWT |
+| `POST` | `/api/v1/auth/logout` | Revoke the Access Token (Redis blacklist) and, with `{"refreshToken": "..."}` in the body, that session's refresh tokens | Bearer JWT |
 | `GET` | `/api/v1/auth/me` | Fetch currently authenticated user profile | Bearer JWT |
 
 ### Accounts & Wallets
@@ -113,21 +114,29 @@ Database evolution is version-controlled through Flyway migrations in `src/main/
 
 ### 1. Start Infrastructure
 
-Launch PostgreSQL 16 and Redis containers via Docker Compose:
+Create `.env` first (step 2). Then either start only PostgreSQL 16 and Redis, to run the API from your IDE or Maven:
 
 ```bash
-docker compose up -d
+docker compose up -d postgres redis
+```
+
+or the whole stack behind HTTPS (Caddy → API → PostgreSQL + Redis), reachable at `https://localhost`:
+
+```bash
+docker compose up -d --build
 ```
 
 ### 2. Configure Environment
 
-Copy the example environment configuration:
+Copy the example environment configuration and fill in the secrets:
 
 ```bash
 cp .env.example .env
+openssl rand -base64 48   # paste as JWT_SECRET
+openssl rand -hex 24      # paste as REDIS_PASSWORD
 ```
 
-Default credentials in `docker-compose.yml` match `application.yml` for local development out of the box.
+There are no built-in default secrets: the app refuses to start without a `JWT_SECRET` of at least 32 bytes, and Docker Compose refuses to start without `DB_PASSWORD` and `REDIS_PASSWORD`. `./mvnw spring-boot:run` reads the same `.env` file. If you already have a `pgdata` volume from an older version, set `DB_PASSWORD=mintpassword` (the password it was created with).
 
 ### 3. Run the Application
 
@@ -162,7 +171,7 @@ curl -X POST http://localhost:8080/api/v1/auth/register \
 ```json
 {
   "accessToken": "eyJhbGciOiJIUzI1NiJ9...",
-  "refreshToken": "4a28f731-0177-4b71-bdfc-29b350410001",
+  "refreshToken": "q3Jt0bX0m2u7vN1yJ4kV9cE8sLpR6wZaHfTgUiOdYeM",
   "tokenType": "Bearer",
   "expiresIn": 900
 }
@@ -221,11 +230,11 @@ curl -X GET "http://localhost:8080/api/v1/accounts/771e8400-e29b-41d4-a716-44665
 Unit tests (`*Test.java` via Surefire) and Testcontainers integration tests (`*IT.java` via Failsafe against real PostgreSQL 16 and Redis 7) are separated:
 
 ```bash
-# Unit tests (43 tests):
+# Unit tests (75 tests):
 .\mvnw.cmd test        # Windows
 ./mvnw test            # macOS / Linux
 
-# Integration tests with Testcontainers (42 tests — requires Docker):
+# Integration tests with Testcontainers (51 tests — requires Docker):
 .\mvnw.cmd verify      # Windows
 ./mvnw verify          # macOS / Linux
 ```
@@ -237,6 +246,9 @@ Integration test suites in `src/test/java/com/mint/integration/`:
 * **`ConcurrencyIT`**: 20 iterations × 200 threads × 1,000 random/opposing/hot-account transfers with 0 deadlocks and 0 invariant drift.
 * **`IdempotencyIT`**: Replay returns original response, mismatched payload returns `409 Conflict`, and concurrent duplicate keys write once.
 * **`RedisCacheIT`**: Verifies 0 SQL queries on cached replays via `datasource-proxy`, rate limiting (`429`), and PostgreSQL fallback when Redis is flushed or paused.
+* **`SecurityIT`**: Attacks over the real HTTP stack: IDOR on accounts and transfers, admin debit, refresh-token replay (family revocation actually committed), logout revocation, hashed tokens at rest, account lockout, `X-Forwarded-For` spoofing, and anonymous access.
+
+Against a running instance, `python tools/attack/mint_attack.py` runs 21 attacks and reports each as DEFENDED or VULNERABLE (see [security testing](docs/security/security-testing.md)).
 
 ---
 
@@ -259,7 +271,8 @@ Post-load SQL invariant check (`loadtest/invariants.sql`): `total_balance = 1000
 ## Docker & CI
 
 * **Docker image:** Multi-stage `Dockerfile` builds the Spring Boot JAR on `eclipse-temurin:21-jre-alpine` (`docker build -t mint:latest .`).
-* **GitHub Actions:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `mvnw test`, `mvnw verify` (Testcontainers), and `docker build` with Maven dependency caching.
+* **GitHub Actions:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `mvnw test`, `mvnw verify` (Testcontainers), and `docker build` with Maven dependency caching and a read-only token. [`codeql.yml`](.github/workflows/codeql.yml) runs CodeQL SAST on Java and TypeScript, plus dependency review on pull requests. [`dependabot.yml`](.github/dependabot.yml) keeps Maven, npm, Docker and Actions dependencies patched.
+* **HTTPS:** [`Caddyfile`](Caddyfile) terminates TLS (local CA for `localhost`, Let's Encrypt for a real domain), redirects HTTP, and sets HSTS.
 * **React Console (`mint-ui`):** Run `cd mint-ui && npm install && npm run dev` to launch the UI on `http://localhost:5173`.
 
 ---

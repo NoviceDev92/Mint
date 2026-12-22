@@ -156,6 +156,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    void mintApi.logout();
     setStoredSession(null);
     setSession(null);
     setAccounts([]);

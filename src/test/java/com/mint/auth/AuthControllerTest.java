@@ -1,5 +1,7 @@
 package com.mint.auth;
 
+import com.mint.common.ClientIpResolver;
+import com.mint.common.SecurityAuditLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mint.auth.dto.AuthResponse;
 import com.mint.auth.dto.LoginRequest;
@@ -31,7 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Uses MockMvc to test HTTP request/response serialization, validation, and status codes.
  */
 @WebMvcTest(AuthController.class)
-@Import({SecurityConfig.class, GlobalExceptionHandler.class})
+@Import({SecurityConfig.class, GlobalExceptionHandler.class, SecurityAuditLog.class, ClientIpResolver.class})
 class AuthControllerTest {
 
     @Autowired
@@ -64,7 +66,7 @@ class AuthControllerTest {
     @Test
     @DisplayName("POST /api/v1/auth/register returns 201 Created on valid input")
     void shouldRegisterUserSuccessfully() throws Exception {
-        RegisterRequest request = new RegisterRequest("alice@example.com", "password123", "Alice Smith");
+        RegisterRequest request = new RegisterRequest("alice@example.com", "correct-horse-battery", "Alice Smith");
 
         UserResponse userResponse = new UserResponse(
                 UUID.randomUUID(),
@@ -89,7 +91,7 @@ class AuthControllerTest {
     @Test
     @DisplayName("POST /api/v1/auth/register returns 400 Bad Request on invalid email")
     void shouldFailRegisterWhenEmailIsInvalid() throws Exception {
-        RegisterRequest invalidRequest = new RegisterRequest("not-an-email", "password123", "Alice Smith");
+        RegisterRequest invalidRequest = new RegisterRequest("not-an-email", "correct-horse-battery", "Alice Smith");
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -129,6 +131,72 @@ class AuthControllerTest {
                         .header("Authorization", "Bearer sample-jwt-token"))
                 .andExpect(status().isNoContent());
 
-        org.mockito.Mockito.verify(authService).logout("Bearer sample-jwt-token");
+        org.mockito.Mockito.verify(authService).logout("Bearer sample-jwt-token", null);
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/register rejects a common password with 400")
+    void shouldRejectCommonPassword() throws Exception {
+        RegisterRequest weak = new RegisterRequest("alice@example.com", "password123", "Alice Smith");
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(weak)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    @DisplayName("CORS: a preflight from an unknown website is refused")
+    void corsRejectsUnknownOrigin() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .options("/api/v1/auth/login")
+                        .header("Origin", "https://evil.example")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().doesNotExist("Access-Control-Allow-Origin"));
+    }
+
+    @Test
+    @DisplayName("CORS: the configured front-end origin is allowed, without credentials")
+    void corsAllowsConfiguredOrigin() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .options("/api/v1/auth/login")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().doesNotExist("Access-Control-Allow-Credentials"));
+    }
+
+    @Test
+    @DisplayName("Responses carry anti-framing, no-sniff and CSP headers")
+    void sendsSecurityHeaders() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/logout"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("X-Frame-Options", "DENY"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"));
+    }
+
+    @Test
+    @DisplayName("Wrong HTTP method returns 405, not 500 (found by OWASP ZAP)")
+    void wrongMethodIsMethodNotAllowed() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/auth/login"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"));
+    }
+
+    @Test
+    @DisplayName("Unknown path returns 404, not 500 (found by OWASP ZAP)")
+    void unknownPathIsNotFound() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/auth/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     }
 }

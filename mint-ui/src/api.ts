@@ -173,6 +173,22 @@ export const mintApi = {
     return updated;
   },
 
+  // Server-side logout: blacklists the access token and revokes the refresh token's family, so a copy
+  // of either token (e.g. stolen from localStorage) stops working. Clearing local state alone does not.
+  logout: async () => {
+    const session = getStoredSession();
+    if (!session) return;
+    try {
+      await request<void>(
+        '/api/v1/auth/logout',
+        { method: 'POST', body: JSON.stringify({ refreshToken: session.refreshToken }) },
+        false
+      );
+    } catch {
+      // Best effort: the local session is cleared regardless
+    }
+  },
+
   getMe: () => request<UserResponse>('/api/v1/auth/me'),
 
   getMyAccounts: () => request<AccountResponse[]>('/api/v1/accounts/me'),

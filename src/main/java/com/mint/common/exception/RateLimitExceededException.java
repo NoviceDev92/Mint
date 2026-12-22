@@ -7,7 +7,11 @@ public class RateLimitExceededException extends ApiException {
     private final long retryAfterSeconds;
 
     public RateLimitExceededException(String message, long retryAfterSeconds) {
-        super(message, HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMIT_EXCEEDED");
+        this(message, retryAfterSeconds, "RATE_LIMIT_EXCEEDED");
+    }
+
+    protected RateLimitExceededException(String message, long retryAfterSeconds, String errorCode) {
+        super(message, HttpStatus.TOO_MANY_REQUESTS, errorCode);
         this.retryAfterSeconds = retryAfterSeconds;
     }
 
