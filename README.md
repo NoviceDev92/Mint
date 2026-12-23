@@ -30,33 +30,39 @@
 ## Architecture
 
 ```
-┌─────────────────┐
-│     Client      │
-│ (Postman, curl) │
-└────────┬────────┘
-         │ HTTP / JSON (Bearer JWT + Idempotency-Key)
-         ▼
+┌───────────────────────────┐
+│  Client / mint-ui (React) │
+└─────────────┬─────────────┘
+              │ HTTPS / JSON (Bearer JWT + Idempotency-Key)
+              ▼
 ┌────────────────────────────────────────────────────────┐
-│ Spring Boot API Gateway / Filter Chain                 │
-│ ├── JwtAuthenticationFilter (HMAC-SHA256 validation)  │
-│ └── GlobalExceptionHandler (RFC 7807 unified errors)   │
-└────────┬───────────────────────────────────────────────┘
-         │
-         ▼
+│ Caddy Reverse Proxy (TLS 1.2/1.3, HSTS, HTTP→HTTPS)    │
+└─────────────┬──────────────────────────────────────────┘
+              │
+              ▼
 ┌────────────────────────────────────────────────────────┐
-│ Service Layer                                          │
-│ ├── TransferService (Deadlock-Free Locking & Entries)  │
-│ ├── AccountService (Wallet Management & Balances)      │
-│ └── AuthService (BCrypt Hashing & Token Rotation)      │
-└────────┬───────────────────────────────────────────────┘
-         │
-         ▼
+│ Spring Boot API & Filter Chain                         │
+│ ├── JwtAuthenticationFilter (HMAC-SHA256 + Blacklist)  │
+│ ├── RateLimitInterceptor (Atomic Redis Lua)            │
+│ └── GlobalExceptionHandler (Unified JSON errors)       │
+└─────────────┬──────────────────────────┬───────────────┘
+              │                          │
+              ▼                          ▼
+┌──────────────────────────┐  ┌──────────────────────────┐
+│ Service Layer            │  │ Redis 7                  │
+│ ├── TransferService      │  │ ├── Rate-limit counters  │
+│ ├── AccountService       │  │ ├── Idempotency cache    │
+│ ├── AuthService          │  │ ├── In-flight locks      │
+│ └── SecurityAuditLog     │  │ ├── JWT blacklist        │
+└─────────────┬────────────┘  │ └── Account read cache   │
+              │               └──────────────────────────┘
+              ▼
 ┌────────────────────────────────────────────────────────┐
-│ PostgreSQL 16 (Managed via Flyway Migrations)          │
+│ PostgreSQL 16 (Managed via Flyway V1–V6)               │
 │ ├── users (Credentials & Profiles)                     │
-│ ├── refresh_tokens (Revocation & Single-Use Rotation)  │
-│ ├── accounts (Balances with Pessimistic Row Locks)     │
-│ ├── transfers (Idempotency Key Tracking & Statuses)    │
+│ ├── refresh_tokens (SHA-256 Hashed + Family Rotation)  │
+│ ├── accounts (Balances + CHECK >= 0 + Row Locks)       │
+│ ├── transfers (Idempotency Key + SHA-256 Request Hash) │
 │ └── ledger_entries (Immutable Append-Only Audit Trail) │
 └────────────────────────────────────────────────────────┘
 ```
@@ -72,6 +78,7 @@ Database evolution is version-controlled through Flyway migrations in `src/main/
 * **`V3__create_transfers_and_entries.sql`**: Transfer tracking with unique `idempotency_key` constraints and immutable double-entry `ledger_entries`.
 * **`V4__add_token_family_to_refresh_tokens.sql`**: Adds `family_id`, `used`, and `revoked` columns for RFC 6819 refresh token reuse detection.
 * **`V5__add_balance_check_and_idempotency_hash.sql`**: Adds `opening_balance`, `CHECK (balance >= 0)`, `CHECK (opening_balance >= 0)`, `CHECK (amount > 0)`, and `request_hash` on `transfers`.
+* **`V6__hash_refresh_tokens.sql`**: Migrates refresh token storage to SHA-256 hashes (invalidating legacy plaintext rows).
 
 ---
 
@@ -273,6 +280,7 @@ Post-load SQL invariant check (`loadtest/invariants.sql`): `total_balance = 1000
 * **Docker image:** Multi-stage `Dockerfile` builds the Spring Boot JAR on `eclipse-temurin:21-jre-alpine` (`docker build -t mint:latest .`).
 * **GitHub Actions:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `mvnw test`, `mvnw verify` (Testcontainers), and `docker build` with Maven dependency caching and a read-only token. [`codeql.yml`](.github/workflows/codeql.yml) runs CodeQL SAST on Java and TypeScript, plus dependency review on pull requests. [`dependabot.yml`](.github/dependabot.yml) keeps Maven, npm, Docker and Actions dependencies patched.
 * **HTTPS:** [`Caddyfile`](Caddyfile) terminates TLS (local CA for `localhost`, Let's Encrypt for a real domain), redirects HTTP, and sets HSTS.
+* **Security Docs:** See [`SECURITY.md`](SECURITY.md), [`docs/security/threat-model.md`](docs/security/threat-model.md), [`docs/security/owasp-mapping.md`](docs/security/owasp-mapping.md), [`docs/security/security-testing.md`](docs/security/security-testing.md), and [`docs/security/https-and-wireshark.md`](docs/security/https-and-wireshark.md).
 * **React Console (`mint-ui`):** Run `cd mint-ui && npm install && npm run dev` to launch the UI on `http://localhost:5173`.
 
 ---
