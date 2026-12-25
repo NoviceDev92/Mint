@@ -4,7 +4,8 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.13-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org/)
 [![Flyway](https://img.shields.io/badge/Flyway-Migrations-red.svg)](https://flywaydb.org/)
-[![Build](https://img.shields.io/badge/Build-Passing-success.svg)]()
+[![CI](https://github.com/NoviceDev92/Mint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NoviceDev92/Mint/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/NoviceDev92/Mint/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/NoviceDev92/Mint/actions/workflows/codeql.yml)
 
 > A high-integrity, double-entry financial ledger and payment movement engine designed for accuracy, concurrency safety, and idempotent operations.
 
