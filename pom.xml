@@ -23,7 +23,7 @@
 		<testcontainers.version>1.21.4</testcontainers.version>
 		<datasource-proxy.version>1.10</datasource-proxy.version>
 		<gatling.version>3.11.5</gatling.version>
-		<gatling-maven-plugin.version>4.9.6</gatling-maven-plugin.version>
+		<gatling-maven-plugin.version>4.23.0</gatling-maven-plugin.version>
 		<skipUTs>false</skipUTs>
 		<skipITs>false</skipITs>
 	</properties>
